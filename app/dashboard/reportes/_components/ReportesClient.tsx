@@ -148,7 +148,7 @@ export function ReportesClient({
               </span>
             </div>
             <p className="text-xs sm:text-sm text-on-surface-variant max-w-3xl mt-1 leading-relaxed">
-              Genera libros contables en Excel (.xlsx) con desglose fiscal bimonetario (USD / VES) multi-jurisdicción y enlaces directos a comprobantes validados.
+              Genera libros contables en Excel (.xlsx) con desglose tributario de referencia bimonetario (USD / VES) y enlaces directos a comprobantes digitalizados (solo para uso informativo y revisión contable).
             </p>
           </div>
         </div>
