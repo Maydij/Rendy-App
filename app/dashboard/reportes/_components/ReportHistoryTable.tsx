@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { ReportHistoryItem } from '../actions';
 import type { ReportFilters } from '@/lib/services/excelReportGenerator';
+import { FiscalDisclaimerBanner } from '@/components/dashboard/FiscalDisclaimerBanner';
 
 interface ReportHistoryTableProps {
   history: ReportHistoryItem[];
@@ -351,7 +352,7 @@ export function ReportHistoryTable({
             <span className="flex items-center gap-2 text-center sm:text-left">
               <ShieldCheck className="w-4 h-4 text-primary shrink-0" />
               <span>
-                Reportes generados con aislamiento multi-tenant y trazabilidad fiscal automatizada.
+                Reportes generados con aislamiento multi-tenant y trazabilidad contable automatizada.
               </span>
             </span>
 
@@ -382,6 +383,8 @@ export function ReportHistoryTable({
               </div>
             )}
           </div>
+
+          <FiscalDisclaimerBanner variant="compact" />
         </>
       )}
     </div>

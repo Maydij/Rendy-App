@@ -19,6 +19,7 @@ import { ReembolsosStatsCards } from './_components/ReembolsosStatsCards';
 import { ReembolsosAnalyticsPanel } from './_components/ReembolsosAnalyticsPanel';
 import { ReembolsosFilters } from './_components/ReembolsosFilters';
 import { ReembolsosTable } from './_components/ReembolsosTable';
+import { FiscalDisclaimerBanner } from '@/components/dashboard/FiscalDisclaimerBanner';
 
 interface PageProps {
   searchParams: Promise<{
@@ -137,6 +138,8 @@ export default async function ReembolsosPage({ searchParams }: PageProps) {
         pageSize={pageSize}
         userRole={session.role}
       />
+
+      <FiscalDisclaimerBanner variant="compact" className="relative z-10" />
     </div>
   );
 }

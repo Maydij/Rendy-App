@@ -16,6 +16,7 @@ import {
   type TaxJurisdictionRules,
 } from './taxRulesEngine';
 import { US_STATE_NAMES_MAP, type EstadoTaxUSA } from './usaTaxEngine';
+import { FISCAL_REPORT_DISCLAIMER } from '../constants/disclaimers';
 
 /* ─────────────────────────────────────────────────────────────
  * Types & Interfaces
@@ -200,12 +201,16 @@ function buildSummarySheet(
 
   sheet.mergeCells('B3:H3');
   const subtitleCell = sheet.getCell('B3');
-  subtitleCell.value = `Consolidado Multidivisa (${detectedCurrencies.join(', ')}) con Desglose Fiscal Internacional`;
+  subtitleCell.value = `Consolidado Multidivisa (${detectedCurrencies.join(', ')}) con Desglose Tributario de Referencia`;
   subtitleCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: COLORS.textMuted } };
   subtitleCell.alignment = { vertical: 'middle', horizontal: 'left' };
   sheet.getRow(3).height = 18;
 
-  // Metadata Section (Rows 5-8)
+  // Compliance Disclaimer Banner (Row 4)
+  appendDisclaimerBannerRow(sheet, 'B', 'H', 4);
+  sheet.getRow(5).height = 8;
+
+  // Metadata Section (Rows 6-9)
   const metaRows: [string, string, string, string][] = [
     [
       'Empresa:',
@@ -240,7 +245,7 @@ function buildSummarySheet(
   ];
 
   metaRows.forEach((rowVals, idx) => {
-    const rowNum = 5 + idx;
+    const rowNum = 6 + idx;
     const r = sheet.getRow(rowNum);
     r.height = 20;
 
@@ -258,9 +263,9 @@ function buildSummarySheet(
   });
 
   // Section 1: KPI Dashboard Grid
-  sheet.getCell('B10').value = '1. INDICADORES FINANCIEROS CONSOLIDADOS';
-  sheet.getCell('B10').font = { name: 'Calibri', size: 11, bold: true, color: { argb: COLORS.headerBg } };
-  sheet.getRow(10).height = 22;
+  sheet.getCell('B11').value = '1. INDICADORES FINANCIEROS CONSOLIDADOS';
+  sheet.getCell('B11').font = { name: 'Calibri', size: 11, bold: true, color: { argb: COLORS.headerBg } };
+  sheet.getRow(11).height = 22;
 
   // Build dynamic KPI columns: Invoices, Total USD, and up to 4 currency totals
   const kpiItems: { title: string; value: number; format: string }[] = [
@@ -278,20 +283,20 @@ function buildSummarySheet(
     });
   });
 
-  sheet.getRow(11).height = 18;
-  sheet.getRow(12).height = 26;
+  sheet.getRow(12).height = 18;
+  sheet.getRow(13).height = 26;
 
   const colLetters = ['B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'];
   kpiItems.forEach((kpi, idx) => {
     const col = colLetters[idx] || 'B';
-    const headCell = sheet.getCell(`${col}11`);
+    const headCell = sheet.getCell(`${col}12`);
     headCell.value = kpi.title;
     headCell.font = { name: 'Calibri', size: 8, bold: true, color: { argb: COLORS.white } };
     headCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.headerBg } };
     headCell.alignment = { horizontal: 'center', vertical: 'middle' };
     headCell.border = BORDER_THIN;
 
-    const valCell = sheet.getCell(`${col}12`);
+    const valCell = sheet.getCell(`${col}13`);
     valCell.value = kpi.value;
     valCell.numFmt = kpi.format;
     valCell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: COLORS.accentGreen } };
@@ -300,7 +305,7 @@ function buildSummarySheet(
     valCell.border = BORDER_THIN;
   });
 
-  let currentRow = 14;
+  let currentRow = 15;
 
   // Section 2: Country-Specific Fiscal Breakdown Blocks
   // ONLY render Venezuela (SENIAT) if VES is present in the report!
@@ -503,6 +508,46 @@ function buildSummarySheet(
   sheet.getColumn('F').width = 24;
   sheet.getColumn('G').width = 24;
   sheet.getColumn('H').width = 24;
+}
+
+/**
+ * @name appendDisclaimerBannerRow
+ * @description [Compliance Helper]: Inserts a highlighted amber informational notice row
+ * stating that the workbook has no official tax validity and requires review by a certified
+ * accountant prior to tax filing.
+ */
+function appendDisclaimerBannerRow(
+  sheet: ExcelJS.Worksheet,
+  startCol: string,
+  endCol: string,
+  rowNumber: number
+): void {
+  sheet.mergeCells(`${startCol}${rowNumber}:${endCol}${rowNumber}`);
+  const cell = sheet.getCell(`${startCol}${rowNumber}`);
+  cell.value = `⚠️ ${FISCAL_REPORT_DISCLAIMER.title.toUpperCase()} — ${FISCAL_REPORT_DISCLAIMER.body}`;
+  cell.font = {
+    name: 'Calibri',
+    size: 9,
+    bold: true,
+    color: { argb: COLORS.amberLeakageText },
+  };
+  cell.fill = {
+    type: 'pattern',
+    pattern: 'solid',
+    fgColor: { argb: COLORS.amberLeakageBg },
+  };
+  cell.alignment = {
+    horizontal: 'left',
+    vertical: 'middle',
+    wrapText: true,
+  };
+  cell.border = {
+    top: { style: 'thin', color: { argb: COLORS.amberLeakageBorder } },
+    bottom: { style: 'thin', color: { argb: COLORS.amberLeakageBorder } },
+    left: { style: 'medium', color: { argb: COLORS.amberLeakageBorder } },
+    right: { style: 'thin', color: { argb: COLORS.amberLeakageBorder } },
+  };
+  sheet.getRow(rowNumber).height = 42;
 }
 
 /**
@@ -771,6 +816,9 @@ function buildExpenseDetailSheet(
     usdCell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: COLORS.accentGreen } };
     usdCell.alignment = { horizontal: 'right', vertical: 'middle' };
   }
+
+  // Informational compliance notice below the AutoFilter data table
+  appendDisclaimerBannerRow(sheet, 'A', 'K', totalRowNum + 2);
 }
 
 /**
@@ -819,7 +867,7 @@ function buildUsaTaxBreakdownSheet(
     views: [{ showGridLines: true }],
   });
 
-  // ── Bloque 1: Resumen Ejecutivo USA (Filas 1 a 8) ──
+  // ── Bloque 1: Resumen Ejecutivo USA (Filas 1 a 9) ──
   sheet.mergeCells('B2:N2');
   const titleCell = sheet.getCell('B2');
   titleCell.value = 'RENDY • DESGLOSE Y CONTROL CONTABLE DE SALES TAX (EE. UU.)';
@@ -829,9 +877,13 @@ function buildUsaTaxBreakdownSheet(
 
   sheet.mergeCells('B3:N3');
   const subCell = sheet.getCell('B3');
-  subCell.value = 'Papel de Trabajo de Auditoría y Declaración Fiscal de Impuestos Estatales en EE. UU.';
+  subCell.value = 'Papel de Trabajo Informativo para Revisión de Impuestos Estatales en EE. UU.';
   subCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: COLORS.textMuted } };
   sheet.getRow(3).height = 18;
+
+  // Compliance Disclaimer Banner (Row 4)
+  appendDisclaimerBannerRow(sheet, 'B', 'N', 4);
+  sheet.getRow(5).height = 8;
 
   const totalGastadoUsd = usExpenses.reduce((sum, e) => sum + e.totalUsd, 0);
   const totalSalesTaxUsd = usExpenses.reduce((sum, e) => sum + (e.salesTaxUsd || 0), 0);
@@ -845,43 +897,43 @@ function buildUsaTaxBreakdownSheet(
   const sinTaxTotal = sinTaxExpenses.reduce((sum, e) => sum + e.totalUsd, 0);
 
   // Metadatos y KPIs Resumen Ejecutivo
-  sheet.getCell('B5').value = 'Empresa:';
-  sheet.getCell('B5').font = { name: 'Calibri', size: 9, bold: true };
-  sheet.getCell('C5').value = companyName;
-
-  sheet.getCell('E5').value = 'Total Gastado en USA (USD):';
-  sheet.getCell('E5').font = { name: 'Calibri', size: 9, bold: true };
-  sheet.getCell('F5').value = totalGastadoUsd;
-  sheet.getCell('F5').numFmt = '$#,##0.00';
-  sheet.getCell('F5').font = { name: 'Calibri', size: 10, bold: true, color: { argb: COLORS.textDark } };
-
-  sheet.getCell('H5').value = 'Comprobantes CON Tax:';
-  sheet.getCell('H5').font = { name: 'Calibri', size: 9, bold: true, color: { argb: COLORS.amberLeakageText } };
-  sheet.getCell('I5').value = `${conTaxCount} recibo(s)`;
-  sheet.getCell('I5').font = { name: 'Calibri', size: 9 };
-  sheet.getCell('J5').value = conTaxSubtotal;
-  sheet.getCell('J5').numFmt = '$#,##0.00';
-  sheet.getCell('J5').font = { name: 'Calibri', size: 10, bold: true, color: { argb: COLORS.amberLeakageText } };
-
-  sheet.getCell('B6').value = 'Período:';
+  sheet.getCell('B6').value = 'Empresa:';
   sheet.getCell('B6').font = { name: 'Calibri', size: 9, bold: true };
-  sheet.getCell('C6').value = filters.dateFrom && filters.dateTo ? `${filters.dateFrom} al ${filters.dateTo}` : 'Histórico Completo';
+  sheet.getCell('C6').value = companyName;
 
-  sheet.getCell('E6').value = 'Total Sales Tax Pagado (USD):';
-  sheet.getCell('E6').font = { name: 'Calibri', size: 9, bold: true, color: { argb: COLORS.amberLeakageText } };
-  sheet.getCell('F6').value = totalSalesTaxUsd;
+  sheet.getCell('E6').value = 'Total Gastado en USA (USD):';
+  sheet.getCell('E6').font = { name: 'Calibri', size: 9, bold: true };
+  sheet.getCell('F6').value = totalGastadoUsd;
   sheet.getCell('F6').numFmt = '$#,##0.00';
-  sheet.getCell('F6').font = { name: 'Calibri', size: 10, bold: true, color: { argb: COLORS.amberLeakageText } };
+  sheet.getCell('F6').font = { name: 'Calibri', size: 10, bold: true, color: { argb: COLORS.textDark } };
 
-  sheet.getCell('H6').value = 'Comprobantes SIN Tax:';
-  sheet.getCell('H6').font = { name: 'Calibri', size: 9, bold: true, color: { argb: COLORS.accentGreen } };
-  sheet.getCell('I6').value = `${sinTaxCount} recibo(s)`;
+  sheet.getCell('H6').value = 'Comprobantes CON Tax:';
+  sheet.getCell('H6').font = { name: 'Calibri', size: 9, bold: true, color: { argb: COLORS.amberLeakageText } };
+  sheet.getCell('I6').value = `${conTaxCount} recibo(s)`;
   sheet.getCell('I6').font = { name: 'Calibri', size: 9 };
-  sheet.getCell('J6').value = sinTaxTotal;
+  sheet.getCell('J6').value = conTaxSubtotal;
   sheet.getCell('J6').numFmt = '$#,##0.00';
-  sheet.getCell('J6').font = { name: 'Calibri', size: 9, bold: true, color: { argb: COLORS.accentGreen } };
+  sheet.getCell('J6').font = { name: 'Calibri', size: 10, bold: true, color: { argb: COLORS.amberLeakageText } };
 
-  let currentRow = 8;
+  sheet.getCell('B7').value = 'Período:';
+  sheet.getCell('B7').font = { name: 'Calibri', size: 9, bold: true };
+  sheet.getCell('C7').value = filters.dateFrom && filters.dateTo ? `${filters.dateFrom} al ${filters.dateTo}` : 'Histórico Completo';
+
+  sheet.getCell('E7').value = 'Total Sales Tax Pagado (USD):';
+  sheet.getCell('E7').font = { name: 'Calibri', size: 9, bold: true, color: { argb: COLORS.amberLeakageText } };
+  sheet.getCell('F7').value = totalSalesTaxUsd;
+  sheet.getCell('F7').numFmt = '$#,##0.00';
+  sheet.getCell('F7').font = { name: 'Calibri', size: 10, bold: true, color: { argb: COLORS.amberLeakageText } };
+
+  sheet.getCell('H7').value = 'Comprobantes SIN Tax:';
+  sheet.getCell('H7').font = { name: 'Calibri', size: 9, bold: true, color: { argb: COLORS.accentGreen } };
+  sheet.getCell('I7').value = `${sinTaxCount} recibo(s)`;
+  sheet.getCell('I7').font = { name: 'Calibri', size: 9 };
+  sheet.getCell('J7').value = sinTaxTotal;
+  sheet.getCell('J7').numFmt = '$#,##0.00';
+  sheet.getCell('J7').font = { name: 'Calibri', size: 9, bold: true, color: { argb: COLORS.accentGreen } };
+
+  let currentRow = 9;
 
   // ── Bloque 2: Resumen Agrupado por Estado ──
   sheet.mergeCells(`B${currentRow}:I${currentRow}`);

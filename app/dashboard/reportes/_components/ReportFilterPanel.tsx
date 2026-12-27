@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { ReportFilters } from '@/lib/services/excelReportGenerator';
 import type { ExportReportResult } from '../actions';
+import { FiscalDisclaimerBanner } from '@/components/dashboard/FiscalDisclaimerBanner';
 
 interface OptionItem {
   id: string;
@@ -128,7 +129,7 @@ export function ReportFilterPanel({
             </h2>
           </div>
           <p className="text-xs sm:text-sm text-on-surface-variant mt-1 max-w-3xl">
-            Exporta libros analíticos bimonetarios con desglose fiscal legal (SENIAT, SAT, DIAN, Sales Tax) y enlaces directos a comprobantes digitales.
+            Exporta libros analíticos bimonetarios con desglose tributario de referencia (SENIAT, SAT, DIAN, Sales Tax) y enlaces directos a comprobantes digitales.
           </p>
         </div>
 
@@ -389,6 +390,9 @@ export function ReportFilterPanel({
           </span>
         </div>
       )}
+
+      {/* Fiscal Review Disclaimer */}
+      <FiscalDisclaimerBanner className="relative z-10" />
 
       {/* Action Footer */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-4 pt-4 border-t border-surface-container-highest/20 relative z-10">
