@@ -106,6 +106,7 @@ export interface EvaluacionSaldoSesion {
 export interface NuevoViaticoDraft {
   proyecto_id?: string;
   proyecto?: string;
+  proyecto_monedas?: string[];
   monto_estimado?: number;
   moneda?: string;
   fecha_requerida?: string;

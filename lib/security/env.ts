@@ -88,19 +88,21 @@ const ServerEnvSchema = z.object({
   // Official WhatsApp Business Bot number for employee activation and portal links
   NEXT_PUBLIC_WHATSAPP_BOT_NUMBER: z.preprocess(
     (val) => {
-      const cleaned = emptyStringToUndefined(val);
+      const cleaned =
+        emptyStringToUndefined(val) ??
+        emptyStringToUndefined(process.env.NEXT_WHATSAPP_BOT_NUMBER);
       if (typeof cleaned === 'string') {
         const digitsOnly = cleaned.replace(/\D/g, '');
         if (digitsOnly.length >= 10 && digitsOnly.length <= 15) {
           return digitsOnly;
         }
       }
-      return '15551636909';
+      return '15556524428';
     },
     z
       .string()
-      .regex(/^\d{10,15}$/, 'NEXT_PUBLIC_WHATSAPP_BOT_NUMBER must be digits only (e.g. 15551636909)')
-      .default('15551636909')
+      .regex(/^\d{10,15}$/, 'NEXT_PUBLIC_WHATSAPP_BOT_NUMBER must be digits only (e.g. 15556524428)')
+      .default('15556524428')
   ),
 
   // Gmail SMTP credentials for transactional invitation emails (Nodemailer)

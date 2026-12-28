@@ -285,8 +285,8 @@ export async function createEmployeeInvitationAction(
         `🔐 *Activa tu cuenta aquí (enlace único):*\n${magicLinkUrl}\n\n` +
         `Al abrir el enlace, ingresa tu clave temporal y define tu contraseña personal para acceder de inmediato a tu dashboard.`;
 
-      await enviarMensajeWhatsApp(canonicalWhatsapp, inviteMessage);
-      whatsappDispatched = true;
+      const waRes = await enviarMensajeWhatsApp(canonicalWhatsapp, inviteMessage);
+      whatsappDispatched = Boolean(waRes && !waRes.error && waRes.messages?.length);
     } catch {
       whatsappDispatched = false;
     }

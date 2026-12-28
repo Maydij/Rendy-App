@@ -127,10 +127,13 @@ export async function routerMensajeWhatsApp({
     .eq('activo', true);
 
   if (errUsuario || !activeUsers || activeUsers.length === 0) {
-    await enviarMensajeWhatsApp(
+    const sendRes = await enviarMensajeWhatsApp(
       telefono,
       '⚠️ *Número no registrado*\nTu número de WhatsApp no está vinculado a ninguna empresa en *Rendy*. Por favor, contacta al administrador de tu organización.'
     );
+    if (!sendRes || (sendRes as { error?: unknown }).error) {
+      return { status: 'error_envio_meta_no_registrado' };
+    }
     return { status: 'usuario_no_registrado' };
   }
 
@@ -170,7 +173,9 @@ export async function routerMensajeWhatsApp({
   let usuario = activeUsers[0];
 
   if (activeUsers.length > 1) {
-    const storedActiveUserId = (sesionData as { usuario_activo_id?: string | null })?.usuario_activo_id;
+    const storedActiveUserId =
+      (sesionData as { usuario_activo_id?: string | null; empleado_id?: string | null })
+        ?.usuario_activo_id ?? sesionData?.empleado_id;
     const existingActiveUser = storedActiveUserId
       ? activeUsers.find((u) => u.id === storedActiveUserId)
       : null;
@@ -456,7 +461,10 @@ export async function routerMensajeWhatsApp({
 
       const saludos = ['hola', 'buenas', 'buenos dias', 'buenas tardes', 'buenas noches', 'start', 'ayuda', 'rendy', 'menu', 'menú'];
       if (saludos.some((s) => textoLimpio.includes(s)) || textoLimpio.length <= 15) {
-        await enviarMenuPrincipalListMessage(telefono, usuario.nombre);
+        const menuRes = await enviarMenuPrincipalListMessage(telefono, usuario.nombre);
+        if (!menuRes || (menuRes as { error?: unknown }).error) {
+          return { status: 'error_envio_meta' };
+        }
         return { status: 'menu_enviado' };
       }
     }
@@ -489,14 +497,13 @@ export async function routerMensajeWhatsApp({
 
     // B. Subflujo: Pedir Viático - Selección de Proyecto por Texto
     if (sesion.estado === 'SOLICITANDO_VIATICO_PROYECTO') {
-      const { data: proyectos } = await supabase
-        .from('proyectos')
-        .select('id, nombre')
-        .eq('empresa_id', empresaId)
-        .eq('activo', true)
-        .order('nombre');
+      const proyectos = await fetchAssignedActiveProjects({
+        supabase,
+        empresaId,
+        empleadoId,
+      });
 
-      const matched = (proyectos ?? []).find(
+      const matched = proyectos.find(
         (p, idx) =>
           p.nombre.toLowerCase().includes(textoLimpio) ||
           String(idx + 1) === textoLimpio
@@ -506,6 +513,7 @@ export async function routerMensajeWhatsApp({
         const draft: NuevoViaticoDraft = {
           proyecto_id: matched.id,
           proyecto: matched.nombre,
+          proyecto_monedas: matched.monedas,
         };
 
         await actualizarSesion(
@@ -542,6 +550,7 @@ export async function routerMensajeWhatsApp({
     if (sesion.estado === 'SELECCIONANDO_VIATICO_PREVIO') {
       const viaticosDisponibles = await obtenerViaticosActivosEmpleado(supabase, empleadoId, {
         soloPendientesJustificar: true,
+        empresaId,
       });
 
       const matched = viaticosDisponibles.find(
@@ -615,18 +624,40 @@ export async function routerMensajeWhatsApp({
         empleadoId
       );
 
-      const labelMonedaLocal = monedaEmpresa === 'VES' ? 'Bolívares (VES)' : `Local (${monedaEmpresa})`;
-
-      await enviarBotonesWhatsApp(
-        telefono,
-        `✅ Monto ingresado: *$${montoParsed.toFixed(2)}*\n\n¿En qué moneda requieres este anticipo?`,
-        [
-          { id: 'SOL_MONEDA_LOCAL', title: labelMonedaLocal.substring(0, 20) },
-          { id: 'SOL_MONEDA_USD', title: 'Dólares (USD)' },
-          { id: 'VOLVER_MENU', title: '⬅️ Volver al Menú' },
-        ]
+      const allowedCurrencies = resolveProjectAllowedCurrencies(
+        draft.proyecto_monedas,
+        monedaEmpresa
       );
+      await enviarSelectorMonedaSolicitud(telefono, montoParsed, allowedCurrencies);
       return { status: 'solicitud_moneda_enviada' };
+    }
+
+    // C.0 Subflujo: Pedir Viático - Selección de Moneda por Texto
+    if (sesion.estado === 'SOLICITANDO_VIATICO_MONEDA') {
+      const draft: NuevoViaticoDraft = sesion.datos_temporales?.nuevo_viatico || {};
+      const allowedCurrencies = resolveProjectAllowedCurrencies(
+        draft.proyecto_monedas,
+        monedaEmpresa
+      );
+      const matchedCurrency = matchCurrencyByText(textoLimpio, allowedCurrencies);
+
+      if (matchedCurrency) {
+        return await routerMensajeWhatsApp({
+          supabase,
+          telefono,
+          tipoMensaje: 'interactive',
+          interactiveReplyId: `SOL_MONEDA_${matchedCurrency}`,
+          interactiveReplyTitle: matchedCurrency,
+        });
+      }
+
+      await enviarSelectorMonedaSolicitud(
+        telefono,
+        draft.monto_estimado ?? 0,
+        allowedCurrencies,
+        '⚠️ No reconocí esa moneda. Selecciona una moneda habilitada para este proyecto:'
+      );
+      return { status: 'moneda_texto_no_reconocida' };
     }
 
     // C. Subflujo: Pedir Viático - Fecha Requerida (Texto libre tipo AAAA-MM-DD)
@@ -715,6 +746,7 @@ export async function routerMensajeWhatsApp({
     if (sesion.estado === 'RESOLVIENDO_DESTINO_FOTO' && sesion.datos_temporales?.extraccion_ocr) {
       const viaticosActivos = await obtenerViaticosActivosEmpleado(supabase, empleadoId, {
         soloPendientesJustificar: true,
+        empresaId,
       });
 
       const esIntencionReembolso = [
@@ -931,11 +963,26 @@ export async function routerMensajeWhatsApp({
     // ─── 2. SELECCIÓN DE PROYECTO PARA SOLICITUD DE VIÁTICO ───
     if (interactiveReplyId.startsWith('SOL_PROY_')) {
       const proyId = interactiveReplyId.replace('SOL_PROY_', '');
-      const proyTitle = interactiveReplyTitle || 'Proyecto';
+      const assignedProjects = await fetchAssignedActiveProjects({
+        supabase,
+        empresaId,
+        empleadoId,
+      });
+      const matchedProject = assignedProjects.find((p) => p.id === proyId);
+
+      if (!matchedProject) {
+        await enviarBotonesWhatsApp(
+          telefono,
+          '⚠️ Este proyecto no está activo o no está asignado a tu usuario en tu organización.',
+          [{ id: 'VOLVER_MENU', title: '⬅️ Volver al Menú' }]
+        );
+        return { status: 'proyecto_no_habilitado' };
+      }
 
       const draft: NuevoViaticoDraft = {
-        proyecto_id: proyId,
-        proyecto: proyTitle,
+        proyecto_id: matchedProject.id,
+        proyecto: matchedProject.nombre,
+        proyecto_monedas: matchedProject.monedas,
       };
 
       await actualizarSesion(
@@ -948,7 +995,7 @@ export async function routerMensajeWhatsApp({
 
       await enviarBotonesWhatsApp(
         telefono,
-        `✅ Proyecto seleccionado: *${proyTitle}*\n\nIndica el *monto estimado* que requieres de anticipo (Ej: 150.00):`,
+        `✅ Proyecto seleccionado: *${matchedProject.nombre}*\n\nIndica el *monto estimado* que requieres de anticipo (Ej: 150.00):`,
         [{ id: 'VOLVER_MENU', title: '⬅️ Volver al Menú' }]
       );
       return { status: 'solicitud_monto_solicitado' };
@@ -956,16 +1003,37 @@ export async function routerMensajeWhatsApp({
 
     // ─── 3. SELECCIÓN DE MONEDA PARA SOLICITUD DE VIÁTICO ───
     if (
-      interactiveReplyId === 'SOL_MONEDA_LOCAL' ||
-      interactiveReplyId === 'SOL_MONEDA_USD' ||
+      interactiveReplyId.startsWith('SOL_MONEDA_') ||
       interactiveReplyId === 'BTN_MONEDA_LOCAL' ||
       interactiveReplyId === 'BTN_MONEDA_USD'
     ) {
-      const monedaSeleccionada = (interactiveReplyId === 'SOL_MONEDA_LOCAL' || interactiveReplyId === 'BTN_MONEDA_LOCAL')
-        ? monedaEmpresa
-        : 'USD';
-
       const draft: NuevoViaticoDraft = sesion.datos_temporales?.nuevo_viatico || {};
+      const allowedCurrencies = resolveProjectAllowedCurrencies(
+        draft.proyecto_monedas,
+        monedaEmpresa
+      );
+
+      let monedaSeleccionada: string;
+      if (interactiveReplyId === 'SOL_MONEDA_LOCAL' || interactiveReplyId === 'BTN_MONEDA_LOCAL') {
+        monedaSeleccionada = allowedCurrencies.includes(monedaEmpresa)
+          ? monedaEmpresa
+          : allowedCurrencies[0] || monedaEmpresa;
+      } else if (interactiveReplyId === 'BTN_MONEDA_USD') {
+        monedaSeleccionada = 'USD';
+      } else {
+        const candidate = interactiveReplyId.replace('SOL_MONEDA_', '').trim().toUpperCase();
+        if (draft.proyecto_monedas?.length && !allowedCurrencies.includes(candidate)) {
+          await enviarSelectorMonedaSolicitud(
+            telefono,
+            draft.monto_estimado ?? 0,
+            allowedCurrencies,
+            '⚠️ Esa moneda no está habilitada para este proyecto. Elige una opción válida:'
+          );
+          return { status: 'moneda_no_habilitada_proyecto' };
+        }
+        monedaSeleccionada = candidate || monedaEmpresa;
+      }
+
       draft.moneda = monedaSeleccionada;
 
       await actualizarSesion(
@@ -1092,6 +1160,7 @@ export async function routerMensajeWhatsApp({
     ) {
       const activos = await obtenerViaticosActivosEmpleado(supabase, empleadoId, {
         soloPendientesJustificar: true,
+        empresaId,
       });
 
       if (activos.length === 0) {
@@ -1172,7 +1241,7 @@ export async function routerMensajeWhatsApp({
 
     // ─── 9. OPCIÓN CONSULTAR SALDOS (Centro de Consultas) ───
     if (interactiveReplyId === 'OPCION_CONSULTAR_ESTADO') {
-      const resumen = await obtenerResumenSaldosEmpleado(supabase, empleadoId);
+      const resumen = await obtenerResumenSaldosEmpleado(supabase, empleadoId, empresaId);
       const textoResumen = formatearResumenSaldosWhatsApp(resumen, usuario.nombre);
 
       await resetearSesion(supabase, telefono, empleadoId);
@@ -1388,6 +1457,182 @@ export async function routerMensajeWhatsApp({
  * @description [Business Logic]: Initiates the "Pedir Viáticos" workflow by querying active company projects
  * and presenting them in an interactive list message.
  */
+interface WhatsAppAssignedProject {
+  id: string;
+  nombre: string;
+  monedas: string[];
+}
+
+const CURRENCY_LABELS_ES: Record<string, string> = {
+  USD: 'Dólares (USD)',
+  VES: 'Bolívares (VES)',
+  EUR: 'Euros (EUR)',
+  COP: 'Pesos (COP)',
+  MXN: 'Pesos MX (MXN)',
+};
+
+/**
+ * @name resolveProjectAllowedCurrencies
+ * @description [Business Logic]: Resolves unique currency codes allowed when requesting
+ * a viático for a project, honoring project-level configuration with safe company fallback.
+ */
+function resolveProjectAllowedCurrencies(
+  projectMonedas?: string[],
+  companyCurrency = 'USD'
+): string[] {
+  const fromProject = (projectMonedas ?? [])
+    .map((c) => c.trim().toUpperCase())
+    .filter((c) => c.length > 0);
+  if (fromProject.length > 0) {
+    return Array.from(new Set(fromProject));
+  }
+  const normalizedCompany = (companyCurrency || 'USD').trim().toUpperCase();
+  return Array.from(new Set([normalizedCompany, 'USD']));
+}
+
+/**
+ * @name matchCurrencyByText
+ * @description [Business Logic]: Resolves free-text currency replies (e.g. "ves", "bs", "usd", "dolares")
+ * against the project's allowed currency list.
+ */
+function matchCurrencyByText(cleanText: string, allowedCurrencies: string[]): string | null {
+  const q = cleanText.trim().toLowerCase();
+  if (!q) return null;
+
+  const aliases: Record<string, string[]> = {
+    USD: ['usd', 'dolar', 'dólar', 'dolares', 'dólares', '$'],
+    VES: ['ves', 'bs', 'bolivar', 'bolívar', 'bolivares', 'bolívares'],
+    EUR: ['eur', 'euro', 'euros', '€'],
+    COP: ['cop', 'peso colombiano', 'pesos colombianos'],
+    MXN: ['mxn', 'peso mexicano', 'pesos mexicanos'],
+  };
+
+  for (const code of allowedCurrencies) {
+    if (q === code.toLowerCase()) return code;
+    const list = aliases[code] ?? [];
+    if (list.some((alias) => q.includes(alias))) return code;
+  }
+  return null;
+}
+
+/**
+ * @name enviarSelectorMonedaSolicitud
+ * @description [Business Logic]: Sends interactive currency buttons (1–2 currencies) or an
+ * interactive list (3+ currencies) strictly reflecting the currencies configured on the project.
+ */
+async function enviarSelectorMonedaSolicitud(
+  telefono: string,
+  montoEstimado: number,
+  allowedCurrencies: string[],
+  customBody?: string
+): Promise<void> {
+  const headerPrompt =
+    customBody ||
+    `✅ Monto ingresado: *${montoEstimado.toFixed(2)}*\n\n¿En qué moneda requieres este anticipo?`;
+
+  if (allowedCurrencies.length <= 2) {
+    const buttons = allowedCurrencies.map((code) => ({
+      id: `SOL_MONEDA_${code}`,
+      title: (CURRENCY_LABELS_ES[code] || code).substring(0, 20),
+    }));
+    buttons.push({ id: 'VOLVER_MENU', title: '⬅️ Volver al Menú' });
+    await enviarBotonesWhatsApp(telefono, headerPrompt, buttons);
+    return;
+  }
+
+  const rows: WhatsAppRow[] = allowedCurrencies.slice(0, 9).map((code) => ({
+    id: `SOL_MONEDA_${code}`,
+    title: (CURRENCY_LABELS_ES[code] || code).substring(0, 24),
+  }));
+  rows.push({ id: 'VOLVER_MENU', title: '⬅️ Volver al Menú' });
+
+  await enviarListaWhatsApp(
+    telefono,
+    headerPrompt,
+    'Elegir Moneda',
+    '💱 Moneda del Viático',
+    rows,
+    'Rendy • Control de Gastos',
+    'Monedas Habilitadas'
+  );
+}
+
+/**
+ * @name fetchAssignedActiveProjects
+ * @description [Security & Business Logic]: Retrieves active tenant projects (`activo = true`)
+ * strictly assigned to the employee via `proyecto_usuarios` within the same `empresa_id`.
+ * Enables employees to initiate viático requests (`Pedir Viáticos`) exclusively for
+ * projects they belong to.
+ */
+async function fetchAssignedActiveProjects({
+  supabase,
+  empresaId,
+  empleadoId,
+}: {
+  supabase: SupabaseClient;
+  empresaId: string;
+  empleadoId: string;
+}): Promise<WhatsAppAssignedProject[]> {
+  const { data: assignedRows, error: assignErr } = await supabase
+    .from('proyecto_usuarios')
+    .select('proyecto_id')
+    .eq('empresa_id', empresaId)
+    .eq('usuario_id', empleadoId);
+
+  if (assignErr) {
+    console.error('❌ Error fetching employee project assignments:', assignErr);
+    return [];
+  }
+
+  const assignedProjectIds = Array.from(
+    new Set(
+      (assignedRows ?? [])
+        .map((row) => row.proyecto_id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    )
+  );
+
+  if (assignedProjectIds.length === 0) {
+    return [];
+  }
+
+  const primaryRes = await supabase
+    .from('proyectos')
+    .select('id, nombre, monedas')
+    .eq('empresa_id', empresaId)
+    .eq('activo', true)
+    .in('id', assignedProjectIds)
+    .order('nombre');
+
+  if (!primaryRes.error && primaryRes.data) {
+    return primaryRes.data.map((p) => ({
+      id: p.id,
+      nombre: p.nombre,
+      monedas: Array.isArray(p.monedas) && p.monedas.length > 0 ? p.monedas : ['USD'],
+    }));
+  }
+
+  // Fallback for schemas without migration 019 columns applied yet
+  const fallbackRes = await supabase
+    .from('proyectos')
+    .select('id, nombre')
+    .eq('empresa_id', empresaId)
+    .eq('activo', true)
+    .in('id', assignedProjectIds)
+    .order('nombre');
+
+  if (fallbackRes.error || !fallbackRes.data) {
+    console.error('❌ Error querying assigned WhatsApp projects:', fallbackRes.error || primaryRes.error);
+    return [];
+  }
+
+  return fallbackRes.data.map((p) => ({
+    id: p.id,
+    nombre: p.nombre,
+    monedas: ['USD'],
+  }));
+}
+
 async function iniciarFlujoPedirViaticos({
   supabase,
   telefono,
@@ -1399,17 +1644,16 @@ async function iniciarFlujoPedirViaticos({
   empleadoId: string;
   empresaId: string;
 }): Promise<{ status: string }> {
-  const { data: proyectos, error: errProy } = await supabase
-    .from('proyectos')
-    .select('id, nombre')
-    .eq('empresa_id', empresaId)
-    .eq('activo', true)
-    .order('nombre');
+  const proyectos = await fetchAssignedActiveProjects({
+    supabase,
+    empresaId,
+    empleadoId,
+  });
 
-  if (errProy || !proyectos || proyectos.length === 0) {
+  if (proyectos.length === 0) {
     await enviarBotonesWhatsApp(
       telefono,
-      '⚠️ *No hay proyectos activos configurados en tu empresa.*\nContacta a tu administrador para registrar proyectos.',
+      '⚠️ *No tienes proyectos asignados activos.*\nContacta a tu administrador para que te asigne a un proyecto en Rendy y puedas solicitar viáticos.',
       [{ id: 'VOLVER_MENU', title: '⬅️ Volver al Menú' }]
     );
     return { status: 'sin_proyectos_activos' };
@@ -1420,16 +1664,20 @@ async function iniciarFlujoPedirViaticos({
   const filasProyectos: WhatsAppRow[] = proyectos.slice(0, 9).map((p) => ({
     id: `SOL_PROY_${p.id}`,
     title: p.nombre.substring(0, 24),
+    description:
+      p.monedas.length > 1
+        ? `Multimoneda (${p.monedas.join(', ')})`.substring(0, 72)
+        : `Moneda: ${p.monedas[0] || 'USD'}`,
   }));
 
   await enviarListaWhatsApp(
     telefono,
-    '📝 *Solicitud de Viáticos*\n\nSelecciona el proyecto al cual estarán destinados los fondos:',
+    '📝 *Solicitud de Viáticos*\n\nSelecciona uno de tus proyectos asignados para solicitar el anticipo:',
     'Ver Proyectos',
     '📁 Asignar Proyecto',
     [...filasProyectos, { id: 'VOLVER_MENU', title: '⬅️ Volver al Menú' }],
     'Rendy • Control de Gastos',
-    'Proyectos Activos'
+    'Tus Proyectos Asignados'
   );
   return { status: 'solicitud_proyecto_enviada' };
 }
@@ -1691,6 +1939,7 @@ async function manejarIngestaComprobanteEnFrio({
 
   const viaticosActivos = await obtenerViaticosActivosEmpleado(supabase, empleadoId, {
     soloPendientesJustificar: true,
+    empresaId,
   });
   const numActivos = viaticosActivos.length;
 

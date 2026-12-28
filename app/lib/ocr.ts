@@ -213,7 +213,7 @@ const FISCAL_RESPONSE_SCHEMA: ResponseSchema = {
 
 // Descarga la imagen desde Meta y la convierte a Base64
 async function obtenerImagenMetaBuffer(imageId: string) {
-  const token = process.env.WHATSAPP_API_TOKEN;
+  const token = (process.env.WHATSAPP_API_TOKEN || '').trim();
 
   const res = await fetch(`https://graph.facebook.com/v20.0/${imageId}`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -256,7 +256,7 @@ export async function procesarFacturaConIA(
     const imagenPart = await obtenerImagenMetaBuffer(imageId);
 
     const model = genAI.getGenerativeModel({
-      model: 'gemini-3.6-flash',
+      model: 'gemini-3.5-flash-lite',
       systemInstruction: FISCAL_SYSTEM_PROMPT,
       generationConfig: {
         responseMimeType: 'application/json',
@@ -334,7 +334,7 @@ export async function procesarFacturaConIA(
 // Aplica correcciones sobre los datos mediante un mensaje de texto
 export async function aplicarCorreccionConIA(datosPrevios: any, textoUsuario: string) {
   try {
-    const model = genAI.getGenerativeModel({ model: 'gemini-3.6-flash' });
+    const model = genAI.getGenerativeModel({ model: 'gemini-3.5-flash-lite' });
 
     const prompt = `Tienes el siguiente JSON de un gasto detectado previamente:
 ${JSON.stringify(datosPrevios, null, 2)}
@@ -358,7 +358,7 @@ Si el usuario modificó el monto, el comercio, la moneda, la fecha o el concepto
 
 // Descarga el archivo de audio desde Meta y lo convierte a Base64
 async function obtenerAudioMetaBuffer(audioId: string) {
-  const token = process.env.WHATSAPP_API_TOKEN;
+  const token = (process.env.WHATSAPP_API_TOKEN || '').trim();
 
   const res = await fetch(`https://graph.facebook.com/v20.0/${audioId}`, {
     headers: { Authorization: `Bearer ${token}` },
@@ -388,7 +388,7 @@ async function obtenerAudioMetaBuffer(audioId: string) {
 export async function aplicarCorreccionAudioConIA(datosPrevios: any, audioId: string) {
   try {
     const audioPart = await obtenerAudioMetaBuffer(audioId);
-    const model = genAI.getGenerativeModel({ model: 'gemini-3.6-flash' });
+    const model = genAI.getGenerativeModel({ model: 'gemini-3.5-flash-lite' });
 
     const prompt = `Escucha esta nota de voz. El usuario está pidiendo una corrección o actualización sobre los siguientes datos de un gasto:
 ${JSON.stringify(datosPrevios, null, 2)}
@@ -466,7 +466,7 @@ async function uploadBufferToStorageWithRetry(
 // Descarga la imagen de WhatsApp y la sube a Supabase Storage con reintentos
 export async function guardarImagenEnSupabase(idImagen: string): Promise<string | null> {
   try {
-    const token = process.env.WHATSAPP_API_TOKEN;
+    const token = (process.env.WHATSAPP_API_TOKEN || '').trim();
 
     const res = await fetch(`https://graph.facebook.com/v20.0/${idImagen}`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -507,7 +507,7 @@ export async function procesarFacturaPDFConIA(
   idDocumento: string
 ): Promise<GeminiFiscalExtraction | 'ERROR_SATURACION' | null> {
   try {
-    const token = process.env.WHATSAPP_API_TOKEN;
+    const token = (process.env.WHATSAPP_API_TOKEN || '').trim();
 
     const resUrl = await fetch(`https://graph.facebook.com/v20.0/${idDocumento}`, {
       headers: { Authorization: `Bearer ${token}` },
@@ -526,7 +526,7 @@ export async function procesarFacturaPDFConIA(
     const base64PDF = Buffer.from(arrayBuffer).toString('base64');
 
     const model = genAI.getGenerativeModel({
-      model: 'gemini-3.6-flash',
+      model: 'gemini-3.5-flash-lite',
       systemInstruction: FISCAL_SYSTEM_PROMPT,
       generationConfig: {
         responseMimeType: 'application/json',
@@ -613,7 +613,7 @@ export async function procesarFacturaPDFConIA(
 // Descarga un archivo PDF de WhatsApp y lo sube a Supabase Storage con reintentos
 export async function guardarPDFEnSupabase(idDocumento: string): Promise<string | null> {
   try {
-    const token = process.env.WHATSAPP_API_TOKEN;
+    const token = (process.env.WHATSAPP_API_TOKEN || '').trim();
 
     const res = await fetch(`https://graph.facebook.com/v20.0/${idDocumento}`, {
       headers: { Authorization: `Bearer ${token}` },

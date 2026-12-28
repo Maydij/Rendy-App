@@ -23,10 +23,16 @@ import {
   Banknote,
   ArrowLeftRight,
   Building2,
+  MapPin,
+  Coins,
+  Users,
+  UserPlus,
 } from 'lucide-react';
 import type { CategoriaGasto } from '@/lib/types/categoria';
 import { RolBadge } from './RolBadge';
 import {
+  formatPhoneDisplay,
+  formatProjectCurrencies,
   getCompanyMonogram,
   type Empresa,
   type Metodo,
@@ -39,18 +45,16 @@ import {
 
 export function ProyectosTabSection({
   proyectos,
-  newProyecto,
   isPending,
-  onNewProyectoChange,
-  onCrearProyecto,
+  onOpenNewProjectModal,
+  onManageProjectUsers,
   onToggleProyecto,
   onEliminarProyecto,
 }: {
   proyectos: Proyecto[];
-  newProyecto: string;
   isPending: boolean;
-  onNewProyectoChange: (val: string) => void;
-  onCrearProyecto: () => void;
+  onOpenNewProjectModal: () => void;
+  onManageProjectUsers: (proyecto: Proyecto) => void;
   onToggleProyecto: (id: string, nextActive: boolean) => void;
   onEliminarProyecto: (id: string) => void;
 }) {
@@ -62,99 +66,156 @@ export function ProyectosTabSection({
             Proyectos y Centros de Costo
           </h2>
           <p className="text-xs sm:text-sm text-on-surface-variant mt-0.5">
-            Los proyectos activos aparecen en los desplegables de WhatsApp en tiempo real.
+            Configura ubicación, monedas soportadas y colaboradores asignados para WhatsApp y viáticos.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
-          <input
-            id="config-new-proyecto-input"
-            value={newProyecto}
-            onChange={(e) => onNewProyectoChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                onCrearProyecto();
-              }
-            }}
-            placeholder="Nombre del proyecto…"
-            className="flex-1 sm:w-52 px-3.5 py-2 rounded-xl bg-surface-container-lowest text-xs sm:text-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-1 focus:ring-primary"
-          />
-          <button
-            id="config-add-proyecto-btn"
-            type="button"
-            disabled={isPending || !newProyecto.trim()}
-            onClick={onCrearProyecto}
-            className="px-4 py-2 rounded-full bg-primary-container hover:bg-primary-fixed text-on-primary-container text-xs font-bold inline-flex items-center gap-1.5 shadow-[0_0_16px_rgba(0,229,153,0.25)] disabled:opacity-50 shrink-0 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Crear</span>
-          </button>
-        </div>
+        <button
+          id="config-add-proyecto-btn"
+          type="button"
+          disabled={isPending}
+          onClick={onOpenNewProjectModal}
+          className="px-4 py-2.5 rounded-full bg-primary-container hover:bg-primary-fixed text-on-primary-container text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-[0_0_20px_rgba(0,229,153,0.25)] disabled:opacity-50 self-start sm:self-auto shrink-0 cursor-pointer transition-colors"
+        >
+          <Plus className="w-4 h-4" />
+          <span>Crear Proyecto</span>
+        </button>
       </div>
 
       {proyectos.length === 0 ? (
         <div className="py-10 text-center rounded-xl bg-surface-container-lowest/60 border border-dashed border-surface-container-highest/40 text-xs sm:text-sm text-on-surface-variant">
-          No hay proyectos registrados. Crea tu primer centro de costos arriba.
+          No hay proyectos registrados. Haz clic en{' '}
+          <strong className="text-on-surface">&quot;+ Crear Proyecto&quot;</strong> para añadir tu primer centro de costos.
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-          {proyectos.map((p) => (
-            <div
-              key={p.id}
-              className="p-4 rounded-xl bg-surface-container flex items-center justify-between gap-3 hover:bg-surface-container-high/70 transition-colors"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div
-                  className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${
-                    p.activo
-                      ? 'bg-primary/15 text-primary'
-                      : 'bg-surface-container-highest text-on-surface-variant'
-                  }`}
-                >
-                  <FolderKanban className="w-4 h-4" />
-                </div>
-                <div className="flex flex-col min-w-0">
-                  <span className="text-xs sm:text-sm font-bold text-on-surface truncate">
-                    {p.nombre}
-                  </span>
-                  <span
-                    className={`text-[10px] font-semibold flex items-center gap-1 ${
-                      p.activo ? 'text-primary' : 'text-on-surface-variant'
-                    }`}
-                  >
-                    <span
-                      className={`w-1.5 h-1.5 rounded-full ${
-                        p.activo ? 'bg-primary' : 'bg-outline'
-                      }`}
-                    />
-                    {p.activo ? 'Activo en WhatsApp' : 'Pausado'}
-                  </span>
-                </div>
-              </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {proyectos.map((p) => {
+            const locationText = [p.ciudad, p.pais].filter(Boolean).join(', ');
+            const currencyLabel = formatProjectCurrencies(p.monedas);
+            const participants = p.participantes ?? [];
 
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  disabled={isPending}
-                  onClick={() => onToggleProyecto(p.id, !p.activo)}
-                  className="p-1.5 rounded-lg bg-surface-container-lowest hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface transition-colors cursor-pointer"
-                  title={p.activo ? 'Pausar proyecto' : 'Activar proyecto'}
-                >
-                  {p.activo ? <X className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5 text-primary" />}
-                </button>
-                <button
-                  type="button"
-                  disabled={isPending}
-                  onClick={() => onEliminarProyecto(p.id)}
-                  className="p-1.5 rounded-lg bg-error-container/20 text-error hover:bg-error-container/35 transition-colors cursor-pointer"
-                  title="Eliminar proyecto"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+            return (
+              <div
+                key={p.id}
+                className="p-4 sm:p-5 rounded-xl bg-surface-container flex flex-col justify-between gap-4 hover:bg-surface-container-high/70 transition-colors"
+              >
+                {/* Top row: identity + status + quick controls */}
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                        p.activo
+                          ? 'bg-primary/15 text-primary'
+                          : 'bg-surface-container-highest text-on-surface-variant'
+                      }`}
+                    >
+                      <FolderKanban className="w-4 h-4" />
+                    </div>
+                    <div className="flex flex-col min-w-0">
+                      <span className="text-sm font-bold text-on-surface truncate">
+                        {p.nombre}
+                      </span>
+                      <span
+                        className={`text-[11px] font-semibold flex items-center gap-1.5 mt-0.5 ${
+                          p.activo ? 'text-primary' : 'text-on-surface-variant'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            p.activo ? 'bg-primary' : 'bg-outline'
+                          }`}
+                        />
+                        {p.activo ? 'Activo en WhatsApp' : 'Pausado'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isPending}
+                      onClick={() => onToggleProyecto(p.id, !p.activo)}
+                      className="p-1.5 rounded-lg bg-surface-container-lowest hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface transition-colors cursor-pointer"
+                      title={p.activo ? 'Pausar proyecto' : 'Activar proyecto'}
+                    >
+                      {p.activo ? (
+                        <X className="w-3.5 h-3.5" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5 text-primary" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isPending}
+                      onClick={() => onEliminarProyecto(p.id)}
+                      className="p-1.5 rounded-lg bg-error-container/20 text-error hover:bg-error-container/35 transition-colors cursor-pointer"
+                      title="Eliminar proyecto"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Middle metadata: location & formatted currency */}
+                <div className="flex flex-col gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-on-surface-variant min-w-0">
+                    <MapPin className="w-3.5 h-3.5 text-primary/80 shrink-0" />
+                    <span className="truncate">
+                      {locationText || 'Ubicación no especificada'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Coins className="w-3.5 h-3.5 text-secondary shrink-0" />
+                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-surface-container-lowest text-[11px] font-semibold text-on-surface truncate">
+                      {currencyLabel}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Bottom participants bar & manage users action */}
+                <div className="pt-3 border-t border-surface-container-highest/20 flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-on-surface-variant">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-on-surface/90">
+                      <Users className="w-3.5 h-3.5 text-primary" />
+                      {participants.length}{' '}
+                      {participants.length === 1
+                        ? 'participante asignado'
+                        : 'participantes asignados'}
+                    </span>
+                  </div>
+
+                  {participants.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {participants.slice(0, 3).map((member) => (
+                        <span
+                          key={member.id}
+                          className="px-2 py-0.5 rounded-md bg-surface-container-lowest text-[10px] font-medium text-on-surface-variant truncate max-w-[130px]"
+                        >
+                          {member.nombre}
+                        </span>
+                      ))}
+                      {participants.length > 3 && (
+                        <span className="px-2 py-0.5 rounded-md bg-primary/12 text-[10px] font-bold text-primary">
+                          +{participants.length - 3} más
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={isPending}
+                    onClick={() => onManageProjectUsers(p)}
+                    className="w-full px-3 py-2 rounded-xl bg-surface-container-lowest hover:bg-surface-container-highest text-xs font-semibold text-primary inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Agregar / Gestionar Usuarios</span>
+                  </button>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -529,10 +590,12 @@ export function FiscalTabSection({
 export function EmployeeOrganizacionView({
   empresa,
   myUser,
+  proyectos,
   categorias,
 }: {
   empresa: Empresa | null;
   myUser: Usuario | undefined;
+  proyectos: Proyecto[];
   categorias: CategoriaGasto[];
 }) {
   const activeCategories = categorias.filter((c) => c.activa);
@@ -596,7 +659,7 @@ export function EmployeeOrganizacionView({
                 Teléfono WhatsApp
               </div>
               <div className="text-xs sm:text-sm text-on-surface font-mono">
-                {myUser.telefono_whatsapp ? `+${myUser.telefono_whatsapp}` : '—'}
+                {formatPhoneDisplay(myUser.telefono_whatsapp)}
               </div>
             </div>
             <div>
@@ -617,6 +680,36 @@ export function EmployeeOrganizacionView({
         ) : (
           <div className="text-xs text-on-surface-variant">
             No se encontró tu perfil de usuario.
+          </div>
+        )}
+      </div>
+
+      {/* Assigned Projects Read-Only (strictly displays project name only) */}
+      <div className="rounded-2xl bg-surface-container-low p-5 sm:p-6 relative z-10 shadow-sm">
+        <h2 className="text-base font-bold text-on-surface">Mis Proyectos Asignados</h2>
+        <p className="text-xs text-on-surface-variant mb-4">
+          Proyectos en los que participas dentro de la organización.
+        </p>
+
+        {proyectos.length === 0 ? (
+          <div className="py-8 text-center text-xs text-on-surface-variant rounded-xl bg-surface-container-lowest/60 border border-dashed border-surface-container-highest/40">
+            No tienes proyectos asignados actualmente.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {proyectos.map((project) => (
+              <div
+                key={project.id}
+                className="flex items-center gap-3 p-3.5 rounded-xl bg-surface-container"
+              >
+                <div className="w-9 h-9 rounded-lg bg-primary/15 text-primary flex items-center justify-center shrink-0">
+                  <FolderKanban className="w-4 h-4" />
+                </div>
+                <span className="text-sm font-bold text-on-surface truncate">
+                  {project.nombre}
+                </span>
+              </div>
+            ))}
           </div>
         )}
       </div>

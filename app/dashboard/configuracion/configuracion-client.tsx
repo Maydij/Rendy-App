@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import {
   crearProyecto,
+  actualizarUsuariosProyecto,
   toggleProyecto,
   eliminarProyecto,
   crearMetodoPago,
@@ -56,6 +57,11 @@ import {
 } from './_components/types';
 import { UsuariosTabSection } from './_components/UsuariosTabSection';
 import { CategoriasTabSection, ModalNuevaCategoria } from './_components/CategoriasTabSection';
+import {
+  ModalGestionarUsuariosProyecto,
+  ModalNuevoProyecto,
+  type CreateProjectFormPayload,
+} from './_components/ProjectModals';
 import {
   EmployeeOrganizacionView,
   FiscalTabSection,
@@ -157,7 +163,11 @@ export default function ConfiguracionClient({
   const [isNewCategoryModalOpen, setIsNewCategoryModalOpen] = useState(false);
   const [isSubmittingCategory, setIsSubmittingCategory] = useState(false);
 
-  const [newProyecto, setNewProyecto] = useState('');
+  const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState(false);
+  const [isSubmittingProject, setIsSubmittingProject] = useState(false);
+  const [managingProjectTarget, setManagingProjectTarget] = useState<Proyecto | null>(null);
+  const [isUpdatingProjectUsers, setIsUpdatingProjectUsers] = useState(false);
+
   const [newMetodo, setNewMetodo] = useState('');
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
 
@@ -206,13 +216,14 @@ export default function ConfiguracionClient({
     setTimeout(() => setFeedback(null), 3500);
   };
 
-  // Non-admin collaborators see their profile and active policies only
+  // Non-admin collaborators see their profile, assigned project names, and active policies only
   if (!isAdmin) {
     const myUser = usuarios.find((u) => u.id === currentUserId);
     return (
       <EmployeeOrganizacionView
         empresa={empresa}
         myUser={myUser}
+        proyectos={proyectos}
         categorias={categorias}
       />
     );
@@ -415,29 +426,61 @@ export default function ConfiguracionClient({
   };
 
   /**
-   * @name handleCrearProyecto
-   * @description [Business Logic]: Registers a new project/cost center for expense tagging.
+   * @name handleCreateProyecto
+   * @description [Business Logic]: Creates a new multi-currency project with execution
+   * location and tenant-validated participant assignments.
    */
-  const handleCrearProyecto = () => {
-    const trimmed = newProyecto.trim();
-    if (!trimmed) return;
-    startTransition(async () => {
-      try {
-        const res = await crearProyecto(trimmed);
-        if (res?.error) {
-          toast(`❌ ${res.error}`);
-        } else {
-          if (res?.data) {
-            setProyectos((prev) => [res.data as Proyecto, ...prev]);
-          }
-          setNewProyecto('');
-          toast(`✅ Proyecto "${trimmed}" creado.`);
-          router.refresh();
-        }
-      } catch {
-        toast('❌ Error al crear el proyecto.');
+  const handleCreateProyecto = async (payload: CreateProjectFormPayload): Promise<boolean> => {
+    setIsSubmittingProject(true);
+    try {
+      const res = await crearProyecto(payload);
+      if (res?.error || !res?.data) {
+        toast(`❌ ${res?.error || 'Error al crear el proyecto.'}`);
+        return false;
       }
-    });
+
+      setProyectos((prev) => [res.data as Proyecto, ...prev]);
+      toast(`✅ Proyecto "${payload.nombre}" creado.`);
+      router.refresh();
+      return true;
+    } catch {
+      toast('❌ Error al crear el proyecto.');
+      return false;
+    } finally {
+      setIsSubmittingProject(false);
+    }
+  };
+
+  /**
+   * @name handleUpdateProjectUsers
+   * @description [Business Logic]: Updates participant assignments for an existing project.
+   */
+  const handleUpdateProjectUsers = async (
+    proyectoId: string,
+    usuarioIds: string[]
+  ): Promise<boolean> => {
+    setIsUpdatingProjectUsers(true);
+    try {
+      const res = await actualizarUsuariosProyecto({ proyectoId, usuarioIds });
+      if (res?.error || !res?.data) {
+        toast(`❌ ${res?.error || 'Error al actualizar los participantes.'}`);
+        return false;
+      }
+
+      setProyectos((prev) =>
+        prev.map((p) =>
+          p.id === proyectoId ? { ...p, participantes: res.data.participantes } : p
+        )
+      );
+      toast('✅ Participantes del proyecto actualizados.');
+      router.refresh();
+      return true;
+    } catch {
+      toast('❌ Error al actualizar los participantes.');
+      return false;
+    } finally {
+      setIsUpdatingProjectUsers(false);
+    }
   };
 
   /**
@@ -842,10 +885,9 @@ export default function ConfiguracionClient({
         {activeTab === 'proyectos' && (
           <ProyectosTabSection
             proyectos={proyectos}
-            newProyecto={newProyecto}
             isPending={isPending}
-            onNewProyectoChange={setNewProyecto}
-            onCrearProyecto={handleCrearProyecto}
+            onOpenNewProjectModal={() => setIsNewProjectModalOpen(true)}
+            onManageProjectUsers={(project) => setManagingProjectTarget(project)}
             onToggleProyecto={handleToggleProyecto}
             onEliminarProyecto={handleEliminarProyecto}
           />
@@ -907,6 +949,24 @@ export default function ConfiguracionClient({
         onClose={() => setIsNewCategoryModalOpen(false)}
         onSubmit={handleCreateCategoria}
         isSubmitting={isSubmittingCategory}
+      />
+
+      {/* ── New Project Modal ── */}
+      <ModalNuevoProyecto
+        isOpen={isNewProjectModalOpen}
+        onClose={() => setIsNewProjectModalOpen(false)}
+        usuarios={usuarios}
+        isSubmitting={isSubmittingProject}
+        onSubmit={handleCreateProyecto}
+      />
+
+      {/* ── Manage Project Participants Modal ── */}
+      <ModalGestionarUsuariosProyecto
+        proyecto={managingProjectTarget}
+        usuarios={usuarios}
+        isSubmitting={isUpdatingProjectUsers}
+        onClose={() => setManagingProjectTarget(null)}
+        onSubmit={handleUpdateProjectUsers}
       />
 
       {/* ── Collaborator Invitation Modal ── */}
