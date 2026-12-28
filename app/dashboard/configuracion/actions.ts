@@ -1,24 +1,319 @@
 'use server';
 
+import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
 import { supabaseServer } from '@/lib/supabase-server';
 import { requireAdminSession } from '@/lib/auth/session-context';
-import { revalidatePath } from 'next/cache';
+
+const ALLOWED_PROJECT_CURRENCIES = ['USD', 'VES', 'EUR', 'COP', 'MXN'] as const;
+
+function isPendingProjectMigrationError(err: { code?: string | null; message?: string | null } | null): boolean {
+  if (!err) return false;
+  const code = err.code ?? '';
+  const msg = err.message ?? '';
+  return (
+    code === 'PGRST204' ||
+    code === 'PGRST205' ||
+    code === '42703' ||
+    code === '42P01' ||
+    msg.includes('schema cache') ||
+    msg.includes('proyecto_usuarios')
+  );
+}
+
+const CreateProjectSchema = z
+  .object({
+    nombre: z
+      .string()
+      .trim()
+      .min(1, 'El nombre del proyecto es obligatorio.')
+      .max(120, 'El nombre del proyecto no puede exceder 120 caracteres.'),
+    pais: z
+      .string()
+      .trim()
+      .max(80, 'El país no puede exceder 80 caracteres.')
+      .optional()
+      .default(''),
+    ciudad: z
+      .string()
+      .trim()
+      .max(80, 'La ciudad no puede exceder 80 caracteres.')
+      .optional()
+      .default(''),
+    monedas: z
+      .array(z.enum(ALLOWED_PROJECT_CURRENCIES))
+      .min(1, 'Debes seleccionar al menos una moneda para el proyecto.'),
+    usuarioIds: z
+      .array(z.string().uuid('Identificador de colaborador inválido.'))
+      .optional()
+      .default([]),
+  })
+  .strict();
+
+const UpdateProjectUsersSchema = z
+  .object({
+    proyectoId: z.string().uuid('Identificador de proyecto inválido.'),
+    usuarioIds: z.array(z.string().uuid('Identificador de colaborador inválido.')),
+  })
+  .strict();
+
+type VerifiedProjectParticipant = {
+  id: string;
+  nombre: string;
+  email: string | null;
+};
+
+/**
+ * @name resolveTenantUsersForProject
+ * @description [Security & Business Logic]: Verifies that every selected user UUID
+ * belongs strictly to the caller's active company (`empresaId`) and is active,
+ * preventing cross-tenant assignment (BOLA/IDOR).
+ */
+async function resolveTenantUsersForProject(
+  empresaId: string,
+  rawUsuarioIds: string[]
+): Promise<
+  | { ok: true; uniqueIds: string[]; participants: VerifiedProjectParticipant[] }
+  | { ok: false; error: string }
+> {
+  const uniqueIds = Array.from(new Set(rawUsuarioIds));
+  if (uniqueIds.length === 0) {
+    return { ok: true, uniqueIds: [], participants: [] };
+  }
+
+  const { data: matchedUsers, error } = await supabaseServer
+    .from('usuarios')
+    .select('id, nombre, email, activo')
+    .eq('empresa_id', empresaId)
+    .in('id', uniqueIds);
+
+  if (error) {
+    return { ok: false, error: 'Error al verificar los colaboradores de la organización.' };
+  }
+
+  const validRows = (matchedUsers ?? []).filter((u) => u.activo !== false);
+  if (validRows.length !== uniqueIds.length) {
+    return {
+      ok: false,
+      error:
+        'Uno o más usuarios seleccionados no están activos o no pertenecen a tu organización.',
+    };
+  }
+
+  return {
+    ok: true,
+    uniqueIds,
+    participants: validRows.map((u) => ({
+      id: u.id,
+      nombre: u.nombre,
+      email: u.email ?? null,
+    })),
+  };
+}
 
 /**
  * @name crearProyecto
- * @description [Business Logic]: Creates a new project in the active company.
+ * @description [Business Logic]: Creates a new corporate project/cost center with
+ * execution location, multi-currency configuration, and tenant-validated participant assignments.
  */
-export async function crearProyecto(nombre: string) {
+export async function crearProyecto(rawInput: {
+  nombre: string;
+  pais?: string;
+  ciudad?: string;
+  monedas: string[];
+  usuarioIds?: string[];
+}) {
   const session = await requireAdminSession();
-  const { data, error } = await supabaseServer
+  const parsed = CreateProjectSchema.safeParse(rawInput);
+
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0]?.message || 'Datos de proyecto inválidos.';
+    return { data: null, error: firstIssue };
+  }
+
+  const uniqueMonedas = Array.from(new Set(parsed.data.monedas));
+  const userCheck = await resolveTenantUsersForProject(
+    session.empresaId,
+    parsed.data.usuarioIds
+  );
+
+  if (!userCheck.ok) {
+    return { data: null, error: userCheck.error };
+  }
+
+  const { data: createdProject, error: createError } = await supabaseServer
     .from('proyectos')
-    .insert({ empresa_id: session.empresaId, nombre, activo: true })
-    .select()
+    .insert({
+      empresa_id: session.empresaId,
+      nombre: parsed.data.nombre,
+      pais: parsed.data.pais || null,
+      ciudad: parsed.data.ciudad || null,
+      monedas: uniqueMonedas,
+      activo: true,
+    })
+    .select('id, nombre, activo, creado_en, pais, ciudad, monedas')
     .single();
 
-  if (error) return { data: null, error: error.message };
+  if (createError || !createdProject) {
+    if (isPendingProjectMigrationError(createError)) {
+      return {
+        data: null,
+        error:
+          'Falta ejecutar la migración SQL 019_proyectos_detalle_y_miembros.sql en Supabase (columnas pais/ciudad/monedas y tabla proyecto_usuarios).',
+      };
+    }
+    if (createError?.code === '23505') {
+      return {
+        data: null,
+        error: 'Ya existe un proyecto registrado con ese nombre en tu organización.',
+      };
+    }
+    return { data: null, error: createError?.message || 'No se pudo crear el proyecto.' };
+  }
+
+  if (userCheck.uniqueIds.length > 0) {
+    const linkRows = userCheck.uniqueIds.map((usuarioId) => ({
+      empresa_id: session.empresaId,
+      proyecto_id: createdProject.id,
+      usuario_id: usuarioId,
+    }));
+
+    const { error: linkError } = await supabaseServer
+      .from('proyecto_usuarios')
+      .insert(linkRows);
+
+    if (linkError) {
+      await supabaseServer
+        .from('proyectos')
+        .delete()
+        .eq('id', createdProject.id)
+        .eq('empresa_id', session.empresaId);
+
+      if (isPendingProjectMigrationError(linkError)) {
+        return {
+          data: null,
+          error:
+            'Falta ejecutar la migración SQL 019_proyectos_detalle_y_miembros.sql en Supabase (tabla proyecto_usuarios).',
+        };
+      }
+
+      return {
+        data: null,
+        error: 'No se pudieron asignar los colaboradores seleccionados al proyecto.',
+      };
+    }
+  }
+
   revalidatePath('/dashboard/configuracion');
-  return { data, error: null };
+  return {
+    data: {
+      ...createdProject,
+      participantes: userCheck.participants,
+    },
+    error: null,
+  };
+}
+
+/**
+ * @name actualizarUsuariosProyecto
+ * @description [Business Logic]: Synchronizes the assigned collaborators for an existing
+ * project while keeping existing assignment history intact and enforcing strict tenant isolation.
+ */
+export async function actualizarUsuariosProyecto(rawInput: {
+  proyectoId: string;
+  usuarioIds: string[];
+}) {
+  const session = await requireAdminSession();
+  const parsed = UpdateProjectUsersSchema.safeParse(rawInput);
+
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0]?.message || 'Datos de asignación inválidos.';
+    return { data: null, error: firstIssue };
+  }
+
+  const { proyectoId, usuarioIds } = parsed.data;
+
+  // Verify target project belongs strictly to admin's organization
+  const { data: projectOwned, error: projErr } = await supabaseServer
+    .from('proyectos')
+    .select('id')
+    .eq('id', proyectoId)
+    .eq('empresa_id', session.empresaId)
+    .maybeSingle();
+
+  if (projErr || !projectOwned) {
+    return { data: null, error: 'Proyecto no encontrado en tu organización.' };
+  }
+
+  const userCheck = await resolveTenantUsersForProject(session.empresaId, usuarioIds);
+  if (!userCheck.ok) {
+    return { data: null, error: userCheck.error };
+  }
+
+  const { data: existingLinks, error: existingErr } = await supabaseServer
+    .from('proyecto_usuarios')
+    .select('usuario_id')
+    .eq('empresa_id', session.empresaId)
+    .eq('proyecto_id', proyectoId);
+
+  if (existingErr) {
+    if (isPendingProjectMigrationError(existingErr)) {
+      return {
+        data: null,
+        error:
+          'Falta ejecutar la migración SQL 019_proyectos_detalle_y_miembros.sql en Supabase.',
+      };
+    }
+    return { data: null, error: 'No se pudo consultar los participantes actuales.' };
+  }
+
+  const existingIds = new Set((existingLinks ?? []).map((row) => row.usuario_id));
+  const desiredIds = new Set(userCheck.uniqueIds);
+
+  const idsToAdd = userCheck.uniqueIds.filter((id) => !existingIds.has(id));
+  const idsToRemove = Array.from(existingIds).filter((id) => !desiredIds.has(id));
+
+  if (idsToAdd.length > 0) {
+    const { error: insertErr } = await supabaseServer.from('proyecto_usuarios').insert(
+      idsToAdd.map((usuarioId) => ({
+        empresa_id: session.empresaId,
+        proyecto_id: proyectoId,
+        usuario_id: usuarioId,
+      }))
+    );
+
+    if (insertErr) {
+      return {
+        data: null,
+        error: `No se pudieron agregar los colaboradores seleccionados: ${insertErr.message}`,
+      };
+    }
+  }
+
+  if (idsToRemove.length > 0) {
+    const { error: deleteErr } = await supabaseServer
+      .from('proyecto_usuarios')
+      .delete()
+      .eq('empresa_id', session.empresaId)
+      .eq('proyecto_id', proyectoId)
+      .in('usuario_id', idsToRemove);
+
+    if (deleteErr) {
+      return {
+        data: null,
+        error: `No se pudieron actualizar los colaboradores del proyecto: ${deleteErr.message}`,
+      };
+    }
+  }
+
+  revalidatePath('/dashboard/configuracion');
+  return {
+    data: {
+      proyectoId,
+      participantes: userCheck.participants,
+    },
+    error: null,
+  };
 }
 
 /**

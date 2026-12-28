@@ -54,6 +54,10 @@ export interface ObtenerViaticosOptions {
    * (e.g. remaining balance <= 0).
    */
   soloPendientesJustificar?: boolean;
+  /**
+   * Enforces strict multi-tenant filtering by empresa_id when provided.
+   */
+  empresaId?: string;
 }
 
 /**
@@ -230,20 +234,28 @@ export async function obtenerViaticosActivosEmpleado(
   empleadoId: string,
   options?: ObtenerViaticosOptions
 ): Promise<ViaticoActivo[]> {
+  let viaticosQuery = supabase
+    .from('viaticos')
+    .select('id, empleado_id, nombre_proyecto, monto_asignado_usd, estado, fecha_inicio, fecha_cierre')
+    .eq('empleado_id', empleadoId)
+    .eq('estado', 'ACTIVO')
+    .order('creado_en', { ascending: false });
+
+  let solicitudesQuery = supabase
+    .from('solicitudes_viaticos')
+    .select('id, usuario_id, monto_aprobado, monto_solicitado, monto_gastado, estado, proyectos(nombre)')
+    .eq('usuario_id', empleadoId)
+    .eq('estado', 'APROBADO');
+
+  if (options?.empresaId) {
+    viaticosQuery = viaticosQuery.eq('empresa_id', options.empresaId);
+    solicitudesQuery = solicitudesQuery.eq('empresa_id', options.empresaId);
+  }
+
   // 1. Query active viáticos and approved requests in parallel
   const [{ data: viaticosData }, { data: solicitudesData }] = await Promise.all([
-    supabase
-      .from('viaticos')
-      .select('id, empleado_id, nombre_proyecto, monto_asignado_usd, estado, fecha_inicio, fecha_cierre')
-      .eq('empleado_id', empleadoId)
-      .eq('estado', 'ACTIVO')
-      .order('creado_en', { ascending: false }),
-
-    supabase
-      .from('solicitudes_viaticos')
-      .select('id, usuario_id, monto_aprobado, monto_solicitado, monto_gastado, estado, proyectos(nombre)')
-      .eq('usuario_id', empleadoId)
-      .eq('estado', 'APROBADO'),
+    viaticosQuery,
+    solicitudesQuery,
   ]);
 
   interface BaseViatico {
@@ -300,11 +312,17 @@ export async function obtenerViaticosActivosEmpleado(
   }
 
   // 2. Fetch all non-rejected expenses for this employee in a single indexed query
-  const { data: todosLosGastos } = await supabase
+  let todosGastosQuery = supabase
     .from('gastos')
     .select('solicitud_id, viatico_id, monto_usd, monto_convertido, monto, moneda')
     .eq('usuario_id', empleadoId)
     .neq('estado', 'RECHAZADO');
+
+  if (options?.empresaId) {
+    todosGastosQuery = todosGastosQuery.eq('empresa_id', options.empresaId);
+  }
+
+  const { data: todosLosGastos } = await todosGastosQuery;
 
   // 3. Aggregate total spent per viático allocation
   const gastosPorViatico = new Map<string, number>();
@@ -379,27 +397,37 @@ export async function obtenerViaticosActivosEmpleado(
  */
 export async function obtenerResumenSaldosEmpleado(
   supabase: SupabaseClient,
-  empleadoId: string
+  empleadoId: string,
+  empresaId?: string
 ): Promise<ResumenSaldosEmpleado> {
   const activos = await obtenerViaticosActivosEmpleado(supabase, empleadoId, {
     soloPendientesJustificar: false,
+    empresaId,
   });
 
   // Fetch pending approval requests from both sources
-  const [{ data: pendViaticos }, { data: pendSol }] = await Promise.all([
-    supabase
-      .from('viaticos')
-      .select('id, nombre_proyecto, monto_asignado_usd, creado_en')
-      .eq('empleado_id', empleadoId)
-      .eq('estado', 'PENDIENTE_APROBACION')
-      .order('creado_en', { ascending: false }),
+  let pendViaticosQuery = supabase
+    .from('viaticos')
+    .select('id, nombre_proyecto, monto_asignado_usd, creado_en')
+    .eq('empleado_id', empleadoId)
+    .eq('estado', 'PENDIENTE_APROBACION')
+    .order('creado_en', { ascending: false });
 
-    supabase
-      .from('solicitudes_viaticos')
-      .select('id, monto_solicitado, creado_en, proyectos(nombre)')
-      .eq('usuario_id', empleadoId)
-      .eq('estado', 'PENDIENTE')
-      .order('creado_en', { ascending: false }),
+  let pendSolQuery = supabase
+    .from('solicitudes_viaticos')
+    .select('id, monto_solicitado, creado_en, proyectos(nombre)')
+    .eq('usuario_id', empleadoId)
+    .eq('estado', 'PENDIENTE')
+    .order('creado_en', { ascending: false });
+
+  if (empresaId) {
+    pendViaticosQuery = pendViaticosQuery.eq('empresa_id', empresaId);
+    pendSolQuery = pendSolQuery.eq('empresa_id', empresaId);
+  }
+
+  const [{ data: pendViaticos }, { data: pendSol }] = await Promise.all([
+    pendViaticosQuery,
+    pendSolQuery,
   ]);
 
   const viaticosActivosList: ResumenViaticoIndividual[] = [];

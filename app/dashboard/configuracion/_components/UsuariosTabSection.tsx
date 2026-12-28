@@ -25,7 +25,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { RolBadge } from './RolBadge';
-import type { Metodo, PendingInvitation, Usuario } from './types';
+import { formatPhoneDisplay, type Metodo, type PendingInvitation, type Usuario } from './types';
 
 interface UsuariosTabSectionProps {
   usuarios: Usuario[];
@@ -246,7 +246,7 @@ export function UsuariosTabSection({
                                 {u.nombre}
                               </span>
                               <span className="text-[11px] text-on-surface-variant truncate">
-                                {u.email ?? (u.telefono_whatsapp ? `+${u.telefono_whatsapp}` : '—')}
+                                {u.email ?? formatPhoneDisplay(u.telefono_whatsapp)}
                               </span>
                             </div>
                           </div>
@@ -347,7 +347,7 @@ export function UsuariosTabSection({
                             {u.nombre}
                           </span>
                           <span className="text-xs text-on-surface-variant truncate">
-                            {u.email ?? (u.telefono_whatsapp ? `+${u.telefono_whatsapp}` : '—')}
+                            {u.email ?? formatPhoneDisplay(u.telefono_whatsapp)}
                           </span>
                         </div>
                       </div>

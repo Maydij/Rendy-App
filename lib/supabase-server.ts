@@ -25,8 +25,19 @@ export type Database = {
     id: string;
     empresa_id: string;
     nombre: string;
+    pais: string | null;
+    ciudad: string | null;
+    monedas: string[];
     activo: boolean;
     creado_en: string;
+    updated_at: string;
+  };
+  proyecto_usuarios: {
+    id: string;
+    empresa_id: string;
+    proyecto_id: string;
+    usuario_id: string;
+    created_at: string;
   };
   metodos_pago: {
     id: string;
