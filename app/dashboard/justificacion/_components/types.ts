@@ -70,6 +70,7 @@ export type JustificacionFilterStatus =
   | 'TODOS'
   | 'EN_PROGRESO'
   | 'COMPLETOS'
+  | 'SOBREGIRADOS'
   | 'SIN_COMPROBANTES';
 
 export type ProjectMonitoringSummary = {
@@ -77,15 +78,22 @@ export type ProjectMonitoringSummary = {
   otorgado: number;
   justificado: number;
   pendiente: number;
+  overdraft: number;
+  isOverBudget: boolean;
   pct: number;
+  pctLabel: string;
   count: number;
   currency: string;
 };
 
 export type ProgressMetrics = {
   pct: number;
+  pctLabel: string;
+  barPct: number;
   rawPct: number;
   remaining: number;
+  overdraft: number;
+  isOverBudget: boolean;
   isComplete: boolean;
   isEmpty: boolean;
   isInProgress: boolean;
@@ -127,24 +135,62 @@ export function formatCompactCurrency(amount: number, currency?: string | null):
 }
 
 /**
+ * @name formatUnclippedPercent
+ * @description [Business Logic]: Computes unclipped execution percentage and formatted label.
+ * Prevents an overdraft slightly above 100% (e.g. 100.2%) from rounding down to `"100"`.
+ */
+export function formatUnclippedPercent(
+  justified: number,
+  approved: number
+): { pct: number; pctLabel: string; exactPct: number } {
+  if (approved <= 0) {
+    return { pct: 0, pctLabel: '0', exactPct: 0 };
+  }
+  const exactPct = (justified / approved) * 100;
+  const roundedInt = Math.round(exactPct);
+
+  if (justified > approved && roundedInt <= 100) {
+    const decimalPct = Math.max(100.1, Number(exactPct.toFixed(1)));
+    return {
+      pct: decimalPct,
+      pctLabel: decimalPct.toFixed(1),
+      exactPct,
+    };
+  }
+
+  return {
+    pct: roundedInt,
+    pctLabel: String(roundedInt),
+    exactPct,
+  };
+}
+
+/**
  * @name computeProgressMetrics
- * @description [Business Logic]: Evaluates justification completion percentage, remaining balance,
- * and lifecycle classification for an approved travel allowance record.
+ * @description [Business Logic]: Evaluates justification completion percentage without clamping
+ * above 100%, detects overdrafts (`montoJustificado > montoAprobado` when `montoAprobado > 0`),
+ * computes remaining or excess balances, and resolves lifecycle classification.
  */
 export function computeProgressMetrics(item: JustificacionItem): ProgressMetrics {
   const otorgado = Number(item.monto_otorgado || 0);
   const gastado = Number(item.monto_gastado || 0);
-  const rawPct = otorgado > 0 ? Math.round((gastado / otorgado) * 100) : 0;
-  const pct = Math.min(rawPct, 100);
+  const { pct, pctLabel } = formatUnclippedPercent(gastado, otorgado);
+  const isOverBudget = otorgado > 0 && gastado > otorgado;
+  const barPct = otorgado > 0 ? Math.min(pct, 100) : 0;
   const remaining = Math.max(0, Number((otorgado - gastado).toFixed(2)));
-  const isComplete = gastado >= otorgado && otorgado > 0;
-  const isEmpty = item.gastos_count === 0 && !isComplete;
-  const isInProgress = !isComplete && !isEmpty;
+  const overdraft = isOverBudget ? Number((gastado - otorgado).toFixed(2)) : 0;
+  const isComplete = !isOverBudget && gastado >= otorgado && otorgado > 0;
+  const isEmpty = item.gastos_count === 0 && !isComplete && !isOverBudget;
+  const isInProgress = !isComplete && !isEmpty && !isOverBudget;
 
   return {
     pct,
-    rawPct,
+    pctLabel,
+    barPct,
+    rawPct: pct,
     remaining,
+    overdraft,
+    isOverBudget,
     isComplete,
     isEmpty,
     isInProgress,

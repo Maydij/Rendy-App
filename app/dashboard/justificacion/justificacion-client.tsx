@@ -27,6 +27,7 @@ import { ExpedienteInspectorPanel } from './_components/ExpedienteInspectorPanel
 import {
   computeProgressMetrics,
   formatMoney,
+  formatUnclippedPercent,
   getCurrencyPrefix,
   type GastoJustificacion,
   type JustificacionFilterStatus,
@@ -73,6 +74,7 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
   // Aggregate executive KPIs & project breakdown
   const stats = useMemo(() => {
     let completados = 0;
+    let sobregirados = 0;
     let enProgreso = 0;
     let sinComprobantes = 0;
     let totalOtorgado = 0;
@@ -89,7 +91,9 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
       totalOtorgado += Number(item.monto_otorgado || 0);
       totalPendiente += m.remaining;
 
-      if (m.isComplete) {
+      if (m.isOverBudget) {
+        sobregirados += 1;
+      } else if (m.isComplete) {
         completados += 1;
       } else if (m.isEmpty) {
         sinComprobantes += 1;
@@ -97,7 +101,7 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
         enProgreso += 1;
       }
 
-      if (!m.isComplete && !topPendingItem) {
+      if (!m.isComplete && !m.isOverBudget && !topPendingItem) {
         topPendingItem = item;
       }
 
@@ -117,14 +121,30 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
 
     const projectSummaries: ProjectMonitoringSummary[] = Object.entries(projectMap)
       .map(([name, d]) => {
-        const pendiente = Math.max(0, Number((d.otorgado - d.justificado).toFixed(2)));
-        const pct = d.otorgado > 0 ? Math.min(Math.round((d.justificado / d.otorgado) * 100), 100) : 0;
+        const otorgadoRounded = Number(d.otorgado.toFixed(2));
+        const justificadoRounded = Number(d.justificado.toFixed(2));
+        const pendiente = Math.max(
+          0,
+          Number((otorgadoRounded - justificadoRounded).toFixed(2))
+        );
+        const isOverBudget = otorgadoRounded > 0 && justificadoRounded > otorgadoRounded;
+        const overdraft = isOverBudget
+          ? Number((justificadoRounded - otorgadoRounded).toFixed(2))
+          : 0;
+        const { pct, pctLabel } = formatUnclippedPercent(
+          justificadoRounded,
+          otorgadoRounded
+        );
+
         return {
           name,
-          otorgado: Number(d.otorgado.toFixed(2)),
-          justificado: Number(d.justificado.toFixed(2)),
+          otorgado: otorgadoRounded,
+          justificado: justificadoRounded,
           pendiente,
+          overdraft,
+          isOverBudget,
           pct,
+          pctLabel,
           count: d.count,
           currency: d.currency,
         };
@@ -135,6 +155,7 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
 
     return {
       completados,
+      sobregirados,
       enProgreso,
       sinComprobantes,
       totalOtorgado: Number(totalOtorgado.toFixed(2)),
@@ -163,6 +184,7 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
       }
 
       const m = computeProgressMetrics(item);
+      if (filtro === 'SOBREGIRADOS') return m.isOverBudget;
       if (filtro === 'COMPLETOS') return m.isComplete;
       if (filtro === 'EN_PROGRESO') return m.isInProgress;
       if (filtro === 'SIN_COMPROBANTES') return m.isEmpty;
@@ -231,6 +253,12 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
                 {stats.enProgreso + stats.sinComprobantes} en curso
               </span>
             )}
+            {stats.sobregirados > 0 && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs bg-error/15 text-error font-bold">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                {stats.sobregirados} sobregiro{stats.sobregirados === 1 ? '' : 's'}
+              </span>
+            )}
           </div>
           <p className="text-sm text-on-surface-variant max-w-2xl sm:pl-[52px]">
             Monitoreo en tiempo real del ciclo de justificación, conciliación fiscal y comprobantes registrados vía WhatsApp por colaborador.
@@ -242,6 +270,7 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
       <JustificacionKpiGrid
         totalItems={items.length}
         completadosCount={stats.completados}
+        sobregiradosCount={stats.sobregirados}
         enProgresoCount={stats.enProgreso}
         sinComprobantesCount={stats.sinComprobantes}
         totalOtorgado={stats.totalOtorgado}
@@ -290,22 +319,31 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
                 { id: 'TODOS', label: `Todos (${items.length})` },
                 { id: 'EN_PROGRESO', label: `En Progreso (${stats.enProgreso})` },
                 { id: 'COMPLETOS', label: `100% Justificados (${stats.completados})` },
+                { id: 'SOBREGIRADOS', label: `Sobregirados (${stats.sobregirados})` },
                 { id: 'SIN_COMPROBANTES', label: `Sin Comprobantes (${stats.sinComprobantes})` },
               ] as const
             ).map((tab) => {
               const isActive = filtro === tab.id;
+              const isOverdraftTab = tab.id === 'SOBREGIRADOS';
+              const activeClass = isOverdraftTab
+                ? 'bg-error text-white shadow-[0_0_14px_rgba(239,68,68,0.35)]'
+                : 'bg-primary-container text-on-primary-container shadow-[0_0_14px_rgba(0,229,153,0.3)]';
+              const idleClass =
+                isOverdraftTab && stats.sobregirados > 0
+                  ? 'text-error hover:bg-error/15'
+                  : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high';
+
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => setFiltro(tab.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
-                    isActive
-                      ? 'bg-primary-container text-on-primary-container shadow-[0_0_14px_rgba(0,229,153,0.3)]'
-                      : 'text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high'
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                    isActive ? activeClass : idleClass
                   }`}
                 >
-                  {tab.label}
+                  {isOverdraftTab && <AlertTriangle className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{tab.label}</span>
                 </button>
               );
             })}
@@ -370,13 +408,17 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
               const prefix = getCurrencyPrefix(item.moneda);
               const initial = (item.empleado?.charAt(0) || 'U').toUpperCase();
 
-              let activeRingClass = 'hover:bg-surface-container';
+              let activeRingClass = m.isOverBudget
+                ? 'ring-1 ring-error/30 hover:bg-surface-container'
+                : 'hover:bg-surface-container';
               if (isSelected) {
-                activeRingClass = m.isComplete
-                  ? 'border-l-4 border-l-primary ring-1 ring-primary/35 bg-surface-container'
-                  : m.isEmpty
-                  ? 'border-l-4 border-l-tertiary-container ring-1 ring-tertiary-container/35 bg-surface-container'
-                  : 'border-l-4 border-l-secondary ring-1 ring-secondary/35 bg-surface-container';
+                activeRingClass = m.isOverBudget
+                  ? 'border-l-4 border-l-error ring-1 ring-error/50 bg-surface-container'
+                  : m.isComplete
+                    ? 'border-l-4 border-l-primary ring-1 ring-primary/35 bg-surface-container'
+                    : m.isEmpty
+                      ? 'border-l-4 border-l-tertiary-container ring-1 ring-tertiary-container/35 bg-surface-container'
+                      : 'border-l-4 border-l-secondary ring-1 ring-secondary/35 bg-surface-container';
               }
 
               return (
@@ -391,9 +433,11 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
                     <div className="flex items-center gap-3 min-w-0">
                       <div
                         className={`w-10 h-10 rounded-xl font-bold text-sm flex items-center justify-center shrink-0 ${
-                          isSelected
-                            ? 'bg-primary-container text-on-primary-container shadow-[0_0_12px_rgba(0,229,153,0.28)]'
-                            : 'bg-surface-container-highest text-primary'
+                          m.isOverBudget
+                            ? 'bg-error/15 text-error'
+                            : isSelected
+                              ? 'bg-primary-container text-on-primary-container shadow-[0_0_12px_rgba(0,229,153,0.28)]'
+                              : 'bg-surface-container-highest text-primary'
                         }`}
                       >
                         {initial}
@@ -405,7 +449,11 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
                         <span className="text-[11px] text-on-surface-variant flex items-center gap-1 truncate">
                           <FolderKanban
                             className={`w-3 h-3 shrink-0 ${
-                              m.isComplete ? 'text-primary' : 'text-secondary'
+                              m.isOverBudget
+                                ? 'text-error'
+                                : m.isComplete
+                                  ? 'text-primary'
+                                  : 'text-secondary'
                             }`}
                           />
                           <span className="truncate">{item.proyecto}</span>
@@ -416,12 +464,21 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
                     <div className="flex flex-col items-end gap-1 shrink-0">
                       <span
                         className={`text-[11px] font-mono font-semibold ${
-                          isSelected ? 'text-secondary' : 'text-on-surface-variant/80'
+                          m.isOverBudget
+                            ? 'text-error'
+                            : isSelected
+                              ? 'text-secondary'
+                              : 'text-on-surface-variant/80'
                         }`}
                       >
                         #{item.id.slice(0, 8)}
                       </span>
-                      {m.isComplete ? (
+                      {m.isOverBudget ? (
+                        <span className="px-2 py-0.5 rounded-full bg-error/15 text-error text-[10px] font-bold flex items-center gap-1 whitespace-nowrap">
+                          <AlertTriangle className="w-3 h-3" />
+                          Sobregiro ({m.pctLabel}%)
+                        </span>
+                      ) : m.isComplete ? (
                         <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary text-[10px] font-bold flex items-center gap-1 whitespace-nowrap">
                           <CheckCircle2 className="w-3 h-3" />
                           100% Justificado
@@ -434,7 +491,7 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
                       ) : (
                         <span className="px-2 py-0.5 rounded-full bg-secondary/15 text-secondary text-[10px] font-bold flex items-center gap-1 whitespace-nowrap">
                           <span className="w-1.5 h-1.5 rounded-full bg-secondary animate-pulse" />
-                          En Progreso ({m.pct}%)
+                          En Progreso ({m.pctLabel}%)
                         </span>
                       )}
                     </div>
@@ -454,14 +511,22 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
                     <div className="flex flex-col items-center justify-center border-l border-surface-container-highest/20 min-w-0 px-0.5">
                       <span
                         className={`text-[10px] font-semibold tracking-wider uppercase mb-0.5 truncate w-full ${
-                          m.isComplete ? 'text-primary' : 'text-secondary'
+                          m.isOverBudget
+                            ? 'text-error'
+                            : m.isComplete
+                              ? 'text-primary'
+                              : 'text-secondary'
                         }`}
                       >
                         Rendido WA
                       </span>
                       <span
                         className={`text-[11px] font-extrabold font-mono truncate w-full ${
-                          m.isComplete ? 'text-primary' : 'text-secondary'
+                          m.isOverBudget
+                            ? 'text-error'
+                            : m.isComplete
+                              ? 'text-primary'
+                              : 'text-secondary'
                         }`}
                       >
                         {prefix}{formatMoney(item.monto_gastado)}
@@ -471,40 +536,85 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
                     <div className="flex flex-col items-center justify-center border-l border-surface-container-highest/20 min-w-0 px-0.5">
                       <span
                         className={`text-[10px] font-semibold tracking-wider uppercase mb-0.5 truncate w-full ${
-                          m.remaining > 0 ? 'text-tertiary-container' : 'text-on-surface-variant'
+                          m.isOverBudget
+                            ? 'text-error'
+                            : m.remaining > 0
+                              ? 'text-tertiary-container'
+                              : 'text-on-surface-variant'
                         }`}
                       >
-                        Restante
+                        {m.isOverBudget ? 'Sobregiro' : 'Restante'}
                       </span>
                       <span
                         className={`text-[11px] font-extrabold font-mono truncate w-full ${
-                          m.remaining > 0 ? 'text-tertiary-container' : 'text-on-surface'
+                          m.isOverBudget
+                            ? 'text-error'
+                            : m.remaining > 0
+                              ? 'text-tertiary-container'
+                              : 'text-on-surface'
                         }`}
                       >
-                        {prefix}{formatMoney(m.remaining)}
+                        {m.isOverBudget
+                          ? `+${prefix}${formatMoney(m.overdraft)}`
+                          : `${prefix}${formatMoney(m.remaining)}`}
                       </span>
                     </div>
                   </div>
 
-                  {/* Progress Track Bar */}
-                  <div
-                    className="w-full h-1.5 rounded-full bg-surface-container-highest overflow-hidden mb-2.5"
-                    role="progressbar"
-                    aria-valuenow={m.pct}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-label={`${item.empleado}: ${m.pct}% justificado`}
-                  >
+                  {/* Overdraft Alert Callout */}
+                  {m.isOverBudget && (
                     <div
-                      className={`h-full rounded-full transition-all duration-500 ${
-                        m.isComplete
-                          ? 'bg-primary shadow-[0_0_8px_rgba(0,229,153,0.5)]'
-                          : m.isEmpty
-                          ? 'bg-tertiary-container/60'
-                          : 'bg-secondary shadow-[0_0_8px_rgba(76,215,246,0.6)]'
+                      role="alert"
+                      className="mb-2.5 px-2.5 py-1.5 rounded-lg bg-error/12 border border-error/25 flex items-center justify-between gap-2 text-[11px] text-error"
+                    >
+                      <span className="inline-flex items-center gap-1.5 font-semibold min-w-0 truncate">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">
+                          Sobregiro: supera el monto aprobado
+                        </span>
+                      </span>
+                      <span className="font-mono font-bold shrink-0">
+                        {m.pctLabel}%
+                      </span>
+                    </div>
+                  )}
+
+                  {/* Progress Track Bar */}
+                  <div className="flex items-center gap-2 mb-2.5">
+                    <div
+                      className="flex-1 h-1.5 rounded-full bg-surface-container-highest overflow-hidden"
+                      role="progressbar"
+                      aria-valuenow={m.pct}
+                      aria-valuemin={0}
+                      aria-valuemax={Math.max(100, Math.ceil(m.pct))}
+                      aria-label={`${item.empleado}: ${m.pctLabel}% justificado`}
+                    >
+                      <div
+                        className={`h-full rounded-full transition-all duration-500 ${
+                          m.isOverBudget
+                            ? 'bg-error shadow-[0_0_8px_rgba(239,68,68,0.6)]'
+                            : m.isComplete
+                              ? 'bg-primary shadow-[0_0_8px_rgba(0,229,153,0.5)]'
+                              : m.isEmpty
+                                ? 'bg-tertiary-container/60'
+                                : 'bg-secondary shadow-[0_0_8px_rgba(76,215,246,0.6)]'
+                        }`}
+                        style={{ width: `${m.barPct}%` }}
+                      />
+                    </div>
+                    <span
+                      className={`text-[11px] font-mono font-bold shrink-0 ${
+                        m.isOverBudget
+                          ? 'text-error'
+                          : m.isComplete
+                            ? 'text-primary'
+                            : m.isEmpty
+                              ? 'text-tertiary-container'
+                              : 'text-secondary'
                       }`}
-                      style={{ width: `${m.pct}%` }}
-                    />
+                    >
+                      {m.pctLabel}%
+                    </span>
                   </div>
 
                   {/* Card Footer */}
@@ -512,7 +622,11 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
                     <span className="flex items-center gap-1.5 truncate">
                       <ReceiptText
                         className={`w-3.5 h-3.5 shrink-0 ${
-                          m.isComplete ? 'text-primary' : 'text-secondary'
+                          m.isOverBudget
+                            ? 'text-error'
+                            : m.isComplete
+                              ? 'text-primary'
+                              : 'text-secondary'
                         }`}
                       />
                       <span className="truncate">
@@ -521,14 +635,21 @@ export default function JustificacionClient({ items }: { items: JustificacionIte
                     </span>
                     <span
                       className={`font-semibold flex items-center gap-1 shrink-0 ${
-                        m.isComplete
-                          ? 'text-primary'
-                          : m.isEmpty
-                          ? 'text-tertiary-container'
-                          : 'text-secondary'
+                        m.isOverBudget
+                          ? 'text-error'
+                          : m.isComplete
+                            ? 'text-primary'
+                            : m.isEmpty
+                              ? 'text-tertiary-container'
+                              : 'text-secondary'
                       }`}
                     >
-                      {m.isComplete ? (
+                      {m.isOverBudget ? (
+                        <>
+                          <AlertTriangle className="w-3 h-3" />
+                          <span>+{prefix}{formatMoney(m.overdraft)} exceso</span>
+                        </>
+                      ) : m.isComplete ? (
                         <>
                           <CheckCircle2 className="w-3 h-3" />
                           <span>Completado</span>

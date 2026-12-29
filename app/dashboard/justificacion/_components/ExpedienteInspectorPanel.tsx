@@ -9,6 +9,7 @@
 
 import React from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Calendar,
   CheckCircle2,
@@ -91,7 +92,12 @@ export function ExpedienteInspectorPanel({
             <span className="text-lg font-bold text-on-surface tracking-tight">
               Expediente #{selectedItem.id.slice(0, 8)}
             </span>
-            {metrics.isComplete ? (
+            {metrics.isOverBudget ? (
+              <span className="px-2.5 py-0.5 rounded-full bg-error/15 text-error text-[11px] font-bold inline-flex items-center gap-1">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                Sobregiro ({metrics.pctLabel}% Rendido)
+              </span>
+            ) : metrics.isComplete ? (
               <span className="px-2.5 py-0.5 rounded-full bg-primary/10 text-primary text-[11px] font-bold">
                 100% Justificado (Completado)
               </span>
@@ -101,7 +107,7 @@ export function ExpedienteInspectorPanel({
               </span>
             ) : (
               <span className="px-2.5 py-0.5 rounded-full bg-secondary/15 text-secondary text-[11px] font-bold">
-                En Progreso ({metrics.pct}% Rendido)
+                En Progreso ({metrics.pctLabel}% Rendido)
               </span>
             )}
           </div>
@@ -129,7 +135,7 @@ export function ExpedienteInspectorPanel({
               type="button"
               onClick={() =>
                 onCopyText(
-                  `Expediente #${selectedItem.id.slice(0, 8)} · ${selectedItem.empleado} (${selectedItem.proyecto}) — Otorgado: ${prefix}${formatMoney(selectedItem.monto_otorgado)} ${selectedItem.moneda}, Justificado: ${prefix}${formatMoney(selectedItem.monto_gastado)} ${selectedItem.moneda} (${metrics.pct}%)`,
+                  `Expediente #${selectedItem.id.slice(0, 8)} · ${selectedItem.empleado} (${selectedItem.proyecto}) — Otorgado: ${prefix}${formatMoney(selectedItem.monto_otorgado)} ${selectedItem.moneda}, Justificado: ${prefix}${formatMoney(selectedItem.monto_gastado)} ${selectedItem.moneda} (${metrics.pctLabel}%)`,
                   'Resumen del expediente'
                 )
               }
@@ -187,37 +193,24 @@ export function ExpedienteInspectorPanel({
         </div>
 
         <div className="flex flex-col gap-1 sm:border-l sm:border-surface-container-highest/20 sm:pl-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-surface-container-highest/20 min-w-0">
-          <span className="text-[11px] text-secondary font-semibold uppercase tracking-wider">
+          <span
+            className={`text-[11px] font-semibold uppercase tracking-wider ${
+              metrics.isOverBudget ? 'text-error' : 'text-secondary'
+            }`}
+          >
             WhatsApp Justificado
-          </span>
-          <div className="flex items-baseline gap-1.5 flex-wrap">
-            <span className="text-lg sm:text-[20px] font-extrabold text-secondary font-mono truncate">
-              {prefix}{formatMoney(selectedItem.monto_gastado)}
-            </span>
-            <span className="text-[11px] font-bold text-secondary font-mono">
-              {selectedItem.moneda}
-            </span>
-          </div>
-          <span className="text-[10px] text-secondary/80 uppercase">
-            {metrics.rawPct}% de la meta
-          </span>
-        </div>
-
-        <div className="flex flex-col gap-1 sm:border-l sm:border-surface-container-highest/20 sm:pl-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-surface-container-highest/20 min-w-0">
-          <span className="text-[11px] text-tertiary-container font-semibold uppercase tracking-wider">
-            Saldo Pendiente
           </span>
           <div className="flex items-baseline gap-1.5 flex-wrap">
             <span
               className={`text-lg sm:text-[20px] font-extrabold font-mono truncate ${
-                metrics.remaining > 0 ? 'text-tertiary-container' : 'text-primary'
+                metrics.isOverBudget ? 'text-error' : 'text-secondary'
               }`}
             >
-              {prefix}{formatMoney(metrics.remaining)}
+              {prefix}{formatMoney(selectedItem.monto_gastado)}
             </span>
             <span
               className={`text-[11px] font-bold font-mono ${
-                metrics.remaining > 0 ? 'text-tertiary-container' : 'text-primary'
+                metrics.isOverBudget ? 'text-error' : 'text-secondary'
               }`}
             >
               {selectedItem.moneda}
@@ -225,13 +218,83 @@ export function ExpedienteInspectorPanel({
           </div>
           <span
             className={`text-[10px] uppercase ${
-              metrics.remaining > 0 ? 'text-tertiary-container/80' : 'text-primary/80'
+              metrics.isOverBudget ? 'text-error font-bold' : 'text-secondary/80'
             }`}
           >
-            {metrics.remaining > 0 ? 'Requiere comprobantes' : 'Cierre completado'}
+            {metrics.pctLabel}% de la meta
+          </span>
+        </div>
+
+        <div className="flex flex-col gap-1 sm:border-l sm:border-surface-container-highest/20 sm:pl-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-surface-container-highest/20 min-w-0">
+          <span
+            className={`text-[11px] font-semibold uppercase tracking-wider ${
+              metrics.isOverBudget ? 'text-error' : 'text-tertiary-container'
+            }`}
+          >
+            {metrics.isOverBudget ? 'Excedente (Sobregiro)' : 'Saldo Pendiente'}
+          </span>
+          <div className="flex items-baseline gap-1.5 flex-wrap">
+            <span
+              className={`text-lg sm:text-[20px] font-extrabold font-mono truncate ${
+                metrics.isOverBudget
+                  ? 'text-error'
+                  : metrics.remaining > 0
+                    ? 'text-tertiary-container'
+                    : 'text-primary'
+              }`}
+            >
+              {metrics.isOverBudget
+                ? `+${prefix}${formatMoney(metrics.overdraft)}`
+                : `${prefix}${formatMoney(metrics.remaining)}`}
+            </span>
+            <span
+              className={`text-[11px] font-bold font-mono ${
+                metrics.isOverBudget
+                  ? 'text-error'
+                  : metrics.remaining > 0
+                    ? 'text-tertiary-container'
+                    : 'text-primary'
+              }`}
+            >
+              {selectedItem.moneda}
+            </span>
+          </div>
+          <span
+            className={`text-[10px] uppercase ${
+              metrics.isOverBudget
+                ? 'text-error/90 font-semibold'
+                : metrics.remaining > 0
+                  ? 'text-tertiary-container/80'
+                  : 'text-primary/80'
+            }`}
+          >
+            {metrics.isOverBudget
+              ? 'Supera monto aprobado'
+              : metrics.remaining > 0
+                ? 'Requiere comprobantes'
+                : 'Cierre completado'}
           </span>
         </div>
       </div>
+
+      {/* Overdraft Alert Callout */}
+      {metrics.isOverBudget && (
+        <div
+          role="alert"
+          className="p-3.5 rounded-xl bg-error/12 border border-error/30 flex items-start gap-2.5 text-error text-xs"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div className="flex flex-col gap-0.5">
+            <span className="font-bold">Alerta de Sobregiro ({metrics.pctLabel}%)</span>
+            <span className="text-on-surface-variant">
+              Lo justificado ({prefix}{formatMoney(selectedItem.monto_gastado)} {selectedItem.moneda}) excede el viático aprobado ({prefix}{formatMoney(selectedItem.monto_otorgado)} {selectedItem.moneda}) por{' '}
+              <strong className="text-error font-mono">
+                +{prefix}{formatMoney(metrics.overdraft)} {selectedItem.moneda}
+              </strong>.
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Progress Track */}
       <div className="flex flex-col gap-1.5">
@@ -241,10 +304,16 @@ export function ExpedienteInspectorPanel({
           </span>
           <span
             className={`font-bold font-mono ${
-              metrics.isComplete ? 'text-primary' : 'text-secondary'
+              metrics.isOverBudget
+                ? 'text-error'
+                : metrics.isComplete
+                  ? 'text-primary'
+                  : 'text-secondary'
             }`}
           >
-            {metrics.pct}% completado
+            {metrics.isOverBudget
+              ? `${metrics.pctLabel}% ejecutado (Sobregiro)`
+              : `${metrics.pctLabel}% completado`}
           </span>
         </div>
         <div
@@ -252,16 +321,18 @@ export function ExpedienteInspectorPanel({
           role="progressbar"
           aria-valuenow={metrics.pct}
           aria-valuemin={0}
-          aria-valuemax={100}
-          aria-label={`Progreso de ${selectedItem.empleado}: ${metrics.pct}%`}
+          aria-valuemax={Math.max(100, Math.ceil(metrics.pct))}
+          aria-label={`Progreso de ${selectedItem.empleado}: ${metrics.pctLabel}%`}
         >
           <div
             className={`h-full rounded-full transition-all duration-500 ${
-              metrics.isComplete
-                ? 'bg-primary shadow-[0_0_10px_rgba(0,229,153,0.5)]'
-                : 'bg-secondary shadow-[0_0_10px_rgba(76,215,246,0.5)]'
+              metrics.isOverBudget
+                ? 'bg-error shadow-[0_0_10px_rgba(239,68,68,0.6)]'
+                : metrics.isComplete
+                  ? 'bg-primary shadow-[0_0_10px_rgba(0,229,153,0.5)]'
+                  : 'bg-secondary shadow-[0_0_10px_rgba(76,215,246,0.5)]'
             }`}
-            style={{ width: `${metrics.pct}%` }}
+            style={{ width: `${metrics.barPct}%` }}
           />
         </div>
       </div>

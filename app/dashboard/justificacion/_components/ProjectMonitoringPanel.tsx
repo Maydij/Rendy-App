@@ -7,7 +7,14 @@
  */
 
 import React, { useState } from 'react';
-import { BarChart3, CheckCircle2, FolderKanban, ChevronDown, ChevronUp } from 'lucide-react';
+import {
+  AlertTriangle,
+  BarChart3,
+  CheckCircle2,
+  FolderKanban,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
 import {
   formatCompactCurrency,
   formatMoney,
@@ -74,13 +81,18 @@ export function ProjectMonitoringPanel({
             <span className="w-2.5 h-2.5 rounded-sm bg-tertiary-container" />
             <span className="text-on-surface-variant">En Rendición</span>
           </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-error" />
+            <span className="text-on-surface-variant">Sobregiro</span>
+          </div>
         </div>
       </div>
 
       {/* Project Cards Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 pt-1">
         {visibleProjects.map((project) => {
-          const isComplete = project.pendiente <= 0 && project.otorgado > 0;
+          const isOverBudget = project.isOverBudget;
+          const isComplete = !isOverBudget && project.pendiente <= 0 && project.otorgado > 0;
           const isActiveFilter = selectedProject === project.name;
           const prefix = getCurrencyPrefix(project.currency);
 
@@ -102,7 +114,11 @@ export function ProjectMonitoringPanel({
                 onSelectProject(isActiveFilter ? 'all' : project.name)
               }
               className={`text-left flex flex-col justify-between p-4 rounded-xl bg-surface-container hover:bg-surface-container-high transition-all cursor-pointer ${
-                isActiveFilter ? 'ring-1 ring-secondary/50 bg-surface-container-high' : ''
+                isActiveFilter
+                  ? 'ring-1 ring-secondary/50 bg-surface-container-high'
+                  : isOverBudget
+                    ? 'ring-1 ring-error/30'
+                    : ''
               }`}
             >
               {/* Card Title + Status Pill */}
@@ -110,7 +126,11 @@ export function ProjectMonitoringPanel({
                 <div className="flex items-center gap-2 min-w-0">
                   <FolderKanban
                     className={`w-4 h-4 shrink-0 ${
-                      isComplete ? 'text-primary' : 'text-tertiary-container'
+                      isOverBudget
+                        ? 'text-error'
+                        : isComplete
+                          ? 'text-primary'
+                          : 'text-tertiary-container'
                     }`}
                   />
                   <span className="text-xs sm:text-sm font-bold text-on-surface tracking-tight truncate">
@@ -118,7 +138,12 @@ export function ProjectMonitoringPanel({
                   </span>
                 </div>
 
-                {isComplete ? (
+                {isOverBudget ? (
+                  <span className="px-2 py-0.5 rounded-full bg-error/15 text-error text-[10px] font-bold flex items-center gap-1 shrink-0">
+                    <AlertTriangle className="w-3 h-3" />
+                    Sobregiro (+{prefix}{formatMoney(project.overdraft)})
+                  </span>
+                ) : isComplete ? (
                   <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary text-[10px] font-bold flex items-center gap-1 shrink-0">
                     <CheckCircle2 className="w-3 h-3" />
                     100% Justificado
@@ -148,16 +173,22 @@ export function ProjectMonitoringPanel({
                 <div className="flex flex-col items-center justify-end h-full gap-1.5 w-14">
                   <span
                     className={`font-mono text-[10px] font-bold leading-none whitespace-nowrap ${
-                      isComplete ? 'text-primary' : 'text-tertiary-container'
+                      isOverBudget
+                        ? 'text-error'
+                        : isComplete
+                          ? 'text-primary'
+                          : 'text-tertiary-container'
                     }`}
                   >
                     {formatCompactCurrency(project.justificado, project.currency)}
                   </span>
                   <div
                     className={`w-full rounded-t-md transition-all duration-500 ${
-                      isComplete
-                        ? 'bg-primary shadow-[0_0_12px_rgba(0,229,153,0.4)]'
-                        : 'bg-tertiary-container shadow-[0_0_12px_rgba(252,192,37,0.35)]'
+                      isOverBudget
+                        ? 'bg-error shadow-[0_0_12px_rgba(239,68,68,0.45)]'
+                        : isComplete
+                          ? 'bg-primary shadow-[0_0_12px_rgba(0,229,153,0.4)]'
+                          : 'bg-tertiary-container shadow-[0_0_12px_rgba(252,192,37,0.35)]'
                     }`}
                     style={{ height: `${Math.round(justificadoBarPct * 0.72)}%` }}
                   />
@@ -168,13 +199,21 @@ export function ProjectMonitoringPanel({
               <div className="flex items-center justify-between gap-2 text-[11px] text-on-surface-variant pt-2.5 border-t border-surface-container-highest/20">
                 <span className="shrink-0">
                   Justificado:{' '}
-                  <strong className="text-on-surface font-mono font-bold">
-                    {project.pct}%
+                  <strong
+                    className={`font-mono font-bold ${
+                      isOverBudget ? 'text-error' : 'text-on-surface'
+                    }`}
+                  >
+                    {project.pctLabel}%
                   </strong>
                 </span>
                 <span
                   className={`font-mono font-semibold truncate ${
-                    isComplete ? 'text-primary' : 'text-tertiary-container'
+                    isOverBudget
+                      ? 'text-error'
+                      : isComplete
+                        ? 'text-primary'
+                        : 'text-tertiary-container'
                   }`}
                 >
                   {prefix}{formatMoney(project.justificado)} / {prefix}{formatMoney(project.otorgado)}
