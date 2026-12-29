@@ -6,8 +6,21 @@ import { supabaseServer } from '@/lib/supabase-server';
 import { requireAdminSession } from '@/lib/auth/session-context';
 
 const ALLOWED_PROJECT_CURRENCIES = ['USD', 'VES', 'EUR', 'COP', 'MXN'] as const;
+const ALLOWED_PAYMENT_METHOD_ICONS = [
+  'credit-card',
+  'wallet',
+  'banknote',
+  'landmark',
+  'arrow-left-right',
+  'coins',
+  'smartphone',
+  'receipt',
+] as const;
 
-function isPendingProjectMigrationError(err: { code?: string | null; message?: string | null } | null): boolean {
+function isPendingSchemaMigrationError(
+  err: { code?: string | null; message?: string | null } | null,
+  extraTableHint?: string
+): boolean {
   if (!err) return false;
   const code = err.code ?? '';
   const msg = err.message ?? '';
@@ -17,9 +30,18 @@ function isPendingProjectMigrationError(err: { code?: string | null; message?: s
     code === '42703' ||
     code === '42P01' ||
     msg.includes('schema cache') ||
-    msg.includes('proyecto_usuarios')
+    msg.includes('proyecto_usuarios') ||
+    (extraTableHint ? msg.includes(extraTableHint) : false)
   );
 }
+
+const isPendingProjectMigrationError = (
+  err: { code?: string | null; message?: string | null } | null
+) => isPendingSchemaMigrationError(err, 'proyecto_usuarios');
+
+const isPendingPaymentMethodMigrationError = (
+  err: { code?: string | null; message?: string | null } | null
+) => isPendingSchemaMigrationError(err, 'metodo_pago_usuarios');
 
 const CreateProjectSchema = z
   .object({
@@ -57,23 +79,47 @@ const UpdateProjectUsersSchema = z
   })
   .strict();
 
-type VerifiedProjectParticipant = {
+const CreatePaymentMethodSchema = z
+  .object({
+    nombre: z
+      .string()
+      .trim()
+      .min(1, 'El nombre del método de pago es obligatorio.')
+      .max(100, 'El nombre del método de pago no puede exceder 100 caracteres.'),
+    icono: z.enum(ALLOWED_PAYMENT_METHOD_ICONS, {
+      message: 'El ícono seleccionado no es válido.',
+    }),
+    usuarioIds: z
+      .array(z.string().uuid('Identificador de colaborador inválido.'))
+      .optional()
+      .default([]),
+  })
+  .strict();
+
+const UpdatePaymentMethodUsersSchema = z
+  .object({
+    metodoPagoId: z.string().uuid('Identificador de método de pago inválido.'),
+    usuarioIds: z.array(z.string().uuid('Identificador de colaborador inválido.')),
+  })
+  .strict();
+
+type VerifiedEntityParticipant = {
   id: string;
   nombre: string;
   email: string | null;
 };
 
 /**
- * @name resolveTenantUsersForProject
+ * @name resolveActiveTenantUsers
  * @description [Security & Business Logic]: Verifies that every selected user UUID
  * belongs strictly to the caller's active company (`empresaId`) and is active,
- * preventing cross-tenant assignment (BOLA/IDOR).
+ * preventing cross-tenant assignment (BOLA/IDOR) for projects and payment methods.
  */
-async function resolveTenantUsersForProject(
+async function resolveActiveTenantUsers(
   empresaId: string,
   rawUsuarioIds: string[]
 ): Promise<
-  | { ok: true; uniqueIds: string[]; participants: VerifiedProjectParticipant[] }
+  | { ok: true; uniqueIds: string[]; participants: VerifiedEntityParticipant[] }
   | { ok: false; error: string }
 > {
   const uniqueIds = Array.from(new Set(rawUsuarioIds));
@@ -132,7 +178,7 @@ export async function crearProyecto(rawInput: {
   }
 
   const uniqueMonedas = Array.from(new Set(parsed.data.monedas));
-  const userCheck = await resolveTenantUsersForProject(
+  const userCheck = await resolveActiveTenantUsers(
     session.empresaId,
     parsed.data.usuarioIds
   );
@@ -245,7 +291,7 @@ export async function actualizarUsuariosProyecto(rawInput: {
     return { data: null, error: 'Proyecto no encontrado en tu organización.' };
   }
 
-  const userCheck = await resolveTenantUsersForProject(session.empresaId, usuarioIds);
+  const userCheck = await resolveActiveTenantUsers(session.empresaId, usuarioIds);
   if (!userCheck.ok) {
     return { data: null, error: userCheck.error };
   }
@@ -352,19 +398,222 @@ export async function eliminarProyecto(id: string) {
 
 /**
  * @name crearMetodoPago
- * @description [Business Logic]: Registers a new company payment method.
+ * @description [Business Logic]: Registers a new corporate payment method with a
+ * validated visual icon and tenant-verified user assignments inside the caller's company.
  */
-export async function crearMetodoPago(nombre: string) {
+export async function crearMetodoPago(rawInput: {
+  nombre: string;
+  icono: string;
+  usuarioIds?: string[];
+}) {
   const session = await requireAdminSession();
-  const { data, error } = await supabaseServer
+  const parsed = CreatePaymentMethodSchema.safeParse(rawInput);
+
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0]?.message || 'Datos del método de pago inválidos.';
+    return { data: null, error: firstIssue };
+  }
+
+  const userCheck = await resolveActiveTenantUsers(
+    session.empresaId,
+    parsed.data.usuarioIds
+  );
+  if (!userCheck.ok) {
+    return { data: null, error: userCheck.error };
+  }
+
+  const { data: createdMethod, error: createError } = await supabaseServer
     .from('metodos_pago')
-    .insert({ empresa_id: session.empresaId, nombre })
-    .select()
+    .insert({
+      empresa_id: session.empresaId,
+      nombre: parsed.data.nombre,
+      icono: parsed.data.icono,
+      activo: true,
+    })
+    .select('id, nombre, icono, activo, creado_en')
     .single();
 
-  if (error) return { data: null, error: error.message };
+  if (createError || !createdMethod) {
+    if (isPendingPaymentMethodMigrationError(createError)) {
+      return {
+        data: null,
+        error:
+          'Falta ejecutar la migración SQL 020_metodos_pago_detalle_y_miembros.sql en Supabase (columnas icono/activo y tabla metodo_pago_usuarios).',
+      };
+    }
+    return {
+      data: null,
+      error: createError?.message || 'No se pudo crear el método de pago.',
+    };
+  }
+
+  if (userCheck.uniqueIds.length > 0) {
+    const linkRows = userCheck.uniqueIds.map((usuarioId) => ({
+      empresa_id: session.empresaId,
+      metodo_pago_id: createdMethod.id,
+      usuario_id: usuarioId,
+    }));
+
+    const { error: linkError } = await supabaseServer
+      .from('metodo_pago_usuarios')
+      .insert(linkRows);
+
+    if (linkError) {
+      await supabaseServer
+        .from('metodos_pago')
+        .delete()
+        .eq('id', createdMethod.id)
+        .eq('empresa_id', session.empresaId);
+
+      if (isPendingPaymentMethodMigrationError(linkError)) {
+        return {
+          data: null,
+          error:
+            'Falta ejecutar la migración SQL 020_metodos_pago_detalle_y_miembros.sql en Supabase (tabla metodo_pago_usuarios).',
+        };
+      }
+
+      return {
+        data: null,
+        error: 'No se pudieron asignar los colaboradores seleccionados al método de pago.',
+      };
+    }
+  }
+
   revalidatePath('/dashboard/configuracion');
-  return { data, error: null };
+  return {
+    data: {
+      ...createdMethod,
+      participantes: userCheck.participants,
+    },
+    error: null,
+  };
+}
+
+/**
+ * @name actualizarUsuariosMetodoPago
+ * @description [Business Logic]: Synchronizes collaborator assignments on an existing
+ * payment method while preserving tenant isolation (`empresa_id`) and existing history.
+ */
+export async function actualizarUsuariosMetodoPago(rawInput: {
+  metodoPagoId: string;
+  usuarioIds: string[];
+}) {
+  const session = await requireAdminSession();
+  const parsed = UpdatePaymentMethodUsersSchema.safeParse(rawInput);
+
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0]?.message || 'Datos de asignación inválidos.';
+    return { data: null, error: firstIssue };
+  }
+
+  const { metodoPagoId, usuarioIds } = parsed.data;
+
+  const { data: methodOwned, error: methodErr } = await supabaseServer
+    .from('metodos_pago')
+    .select('id')
+    .eq('id', metodoPagoId)
+    .eq('empresa_id', session.empresaId)
+    .maybeSingle();
+
+  if (methodErr || !methodOwned) {
+    return { data: null, error: 'Método de pago no encontrado en tu organización.' };
+  }
+
+  const userCheck = await resolveActiveTenantUsers(session.empresaId, usuarioIds);
+  if (!userCheck.ok) {
+    return { data: null, error: userCheck.error };
+  }
+
+  const { data: existingLinks, error: existingErr } = await supabaseServer
+    .from('metodo_pago_usuarios')
+    .select('usuario_id')
+    .eq('empresa_id', session.empresaId)
+    .eq('metodo_pago_id', metodoPagoId);
+
+  if (existingErr) {
+    if (isPendingPaymentMethodMigrationError(existingErr)) {
+      return {
+        data: null,
+        error:
+          'Falta ejecutar la migración SQL 020_metodos_pago_detalle_y_miembros.sql en Supabase.',
+      };
+    }
+    return { data: null, error: 'No se pudo consultar los colaboradores actuales.' };
+  }
+
+  const existingIds = new Set((existingLinks ?? []).map((row) => row.usuario_id));
+  const desiredIds = new Set(userCheck.uniqueIds);
+
+  const idsToAdd = userCheck.uniqueIds.filter((id) => !existingIds.has(id));
+  const idsToRemove = Array.from(existingIds).filter((id) => !desiredIds.has(id));
+
+  if (idsToAdd.length > 0) {
+    const { error: insertErr } = await supabaseServer.from('metodo_pago_usuarios').insert(
+      idsToAdd.map((usuarioId) => ({
+        empresa_id: session.empresaId,
+        metodo_pago_id: metodoPagoId,
+        usuario_id: usuarioId,
+      }))
+    );
+
+    if (insertErr) {
+      return {
+        data: null,
+        error: `No se pudieron asignar los colaboradores seleccionados: ${insertErr.message}`,
+      };
+    }
+  }
+
+  if (idsToRemove.length > 0) {
+    const { error: deleteErr } = await supabaseServer
+      .from('metodo_pago_usuarios')
+      .delete()
+      .eq('empresa_id', session.empresaId)
+      .eq('metodo_pago_id', metodoPagoId)
+      .in('usuario_id', idsToRemove);
+
+    if (deleteErr) {
+      return {
+        data: null,
+        error: `No se pudieron actualizar los colaboradores del método de pago: ${deleteErr.message}`,
+      };
+    }
+  }
+
+  revalidatePath('/dashboard/configuracion');
+  return {
+    data: {
+      metodoPagoId,
+      participantes: userCheck.participants,
+    },
+    error: null,
+  };
+}
+
+/**
+ * @name toggleMetodoPago
+ * @description [Business Logic]: Activates or pauses availability of a corporate payment method.
+ */
+export async function toggleMetodoPago(id: string, activo: boolean) {
+  const session = await requireAdminSession();
+  const { error } = await supabaseServer
+    .from('metodos_pago')
+    .update({ activo })
+    .eq('id', id)
+    .eq('empresa_id', session.empresaId);
+
+  if (error) {
+    if (isPendingPaymentMethodMigrationError(error)) {
+      return {
+        error:
+          'Falta ejecutar la migración SQL 020_metodos_pago_detalle_y_miembros.sql en Supabase.',
+      };
+    }
+    return { error: error.message };
+  }
+  revalidatePath('/dashboard/configuracion');
+  return { error: null };
 }
 
 /**

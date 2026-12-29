@@ -31,6 +31,8 @@ import {
   toggleProyecto,
   eliminarProyecto,
   crearMetodoPago,
+  actualizarUsuariosMetodoPago,
+  toggleMetodoPago,
   eliminarMetodoPago,
   actualizarMonedaEmpresa,
   guardarCertificadoFiscalUsa,
@@ -62,6 +64,11 @@ import {
   ModalNuevoProyecto,
   type CreateProjectFormPayload,
 } from './_components/ProjectModals';
+import {
+  ModalGestionarUsuariosMetodo,
+  ModalNuevoMetodoPago,
+  type CreatePaymentMethodFormPayload,
+} from './_components/PaymentMethodModals';
 import {
   EmployeeOrganizacionView,
   FiscalTabSection,
@@ -168,7 +175,11 @@ export default function ConfiguracionClient({
   const [managingProjectTarget, setManagingProjectTarget] = useState<Proyecto | null>(null);
   const [isUpdatingProjectUsers, setIsUpdatingProjectUsers] = useState(false);
 
-  const [newMetodo, setNewMetodo] = useState('');
+  const [isNewMethodModalOpen, setIsNewMethodModalOpen] = useState(false);
+  const [isSubmittingMethod, setIsSubmittingMethod] = useState(false);
+  const [managingMethodTarget, setManagingMethodTarget] = useState<Metodo | null>(null);
+  const [isUpdatingMethodUsers, setIsUpdatingMethodUsers] = useState(false);
+
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
 
   const [isPending, startTransition] = useTransition();
@@ -216,7 +227,7 @@ export default function ConfiguracionClient({
     setTimeout(() => setFeedback(null), 3500);
   };
 
-  // Non-admin collaborators see their profile, assigned project names, and active policies only
+  // Non-admin collaborators see their profile, assigned projects/payment methods, and active policies only
   if (!isAdmin) {
     const myUser = usuarios.find((u) => u.id === currentUserId);
     return (
@@ -224,6 +235,7 @@ export default function ConfiguracionClient({
         empresa={empresa}
         myUser={myUser}
         proyectos={proyectos}
+        metodos={metodos}
         categorias={categorias}
       />
     );
@@ -526,27 +538,83 @@ export default function ConfiguracionClient({
   };
 
   /**
-   * @name handleCrearMetodo
-   * @description [Business Logic]: Registers a corporate payment method for WhatsApp expense tagging.
+   * @name handleCreateMetodo
+   * @description [Business Logic]: Creates a corporate payment method with chosen icon
+   * and tenant-validated assigned collaborators.
    */
-  const handleCrearMetodo = () => {
-    const trimmed = newMetodo.trim();
-    if (!trimmed) return;
+  const handleCreateMetodo = async (
+    payload: CreatePaymentMethodFormPayload
+  ): Promise<boolean> => {
+    setIsSubmittingMethod(true);
+    try {
+      const res = await crearMetodoPago(payload);
+      if (res?.error || !res?.data) {
+        toast(`❌ ${res?.error || 'Error al crear el método de pago.'}`);
+        return false;
+      }
+
+      setMetodos((prev) => [res.data as Metodo, ...prev]);
+      toast(`✅ Método "${payload.nombre}" creado.`);
+      router.refresh();
+      return true;
+    } catch {
+      toast('❌ Error al crear el método de pago.');
+      return false;
+    } finally {
+      setIsSubmittingMethod(false);
+    }
+  };
+
+  /**
+   * @name handleUpdateMethodUsers
+   * @description [Business Logic]: Updates assigned collaborators for an existing payment method.
+   */
+  const handleUpdateMethodUsers = async (
+    metodoPagoId: string,
+    usuarioIds: string[]
+  ): Promise<boolean> => {
+    setIsUpdatingMethodUsers(true);
+    try {
+      const res = await actualizarUsuariosMetodoPago({ metodoPagoId, usuarioIds });
+      if (res?.error || !res?.data) {
+        toast(`❌ ${res?.error || 'Error al actualizar los usuarios asignados.'}`);
+        return false;
+      }
+
+      setMetodos((prev) =>
+        prev.map((m) =>
+          m.id === metodoPagoId ? { ...m, participantes: res.data.participantes } : m
+        )
+      );
+      toast('✅ Usuarios del método de pago actualizados.');
+      router.refresh();
+      return true;
+    } catch {
+      toast('❌ Error al actualizar los usuarios asignados.');
+      return false;
+    } finally {
+      setIsUpdatingMethodUsers(false);
+    }
+  };
+
+  /**
+   * @name handleToggleMetodo
+   * @description [Business Logic]: Toggles active availability of a payment method.
+   */
+  const handleToggleMetodo = (id: string, nextActive: boolean) => {
     startTransition(async () => {
       try {
-        const res = await crearMetodoPago(trimmed);
+        const res = await toggleMetodoPago(id, nextActive);
         if (res?.error) {
           toast(`❌ ${res.error}`);
         } else {
-          if (res?.data) {
-            setMetodos((prev) => [res.data as Metodo, ...prev]);
-          }
-          setNewMetodo('');
-          toast(`✅ Método "${trimmed}" agregado.`);
-          router.refresh();
+          setMetodos((prev) =>
+            prev.map((m) => (m.id === id ? { ...m, activo: nextActive } : m))
+          );
+          toast(nextActive ? '✅ Método de pago activado.' : '⏸️ Método de pago pausado.');
         }
       } catch {
-        toast('❌ Error al agregar el método de pago.');
+        toast('❌ Error al actualizar el método de pago.');
       }
     });
   };
@@ -896,10 +964,10 @@ export default function ConfiguracionClient({
         {activeTab === 'metodos' && (
           <MetodosTabSection
             metodos={metodos}
-            newMetodo={newMetodo}
             isPending={isPending}
-            onNewMetodoChange={setNewMetodo}
-            onCrearMetodo={handleCrearMetodo}
+            onOpenNewMethodModal={() => setIsNewMethodModalOpen(true)}
+            onManageMethodUsers={(method) => setManagingMethodTarget(method)}
+            onToggleMetodo={handleToggleMetodo}
             onEliminarMetodo={handleEliminarMetodo}
           />
         )}
@@ -967,6 +1035,24 @@ export default function ConfiguracionClient({
         isSubmitting={isUpdatingProjectUsers}
         onClose={() => setManagingProjectTarget(null)}
         onSubmit={handleUpdateProjectUsers}
+      />
+
+      {/* ── New Payment Method Modal ── */}
+      <ModalNuevoMetodoPago
+        isOpen={isNewMethodModalOpen}
+        onClose={() => setIsNewMethodModalOpen(false)}
+        usuarios={usuarios}
+        isSubmitting={isSubmittingMethod}
+        onSubmit={handleCreateMetodo}
+      />
+
+      {/* ── Manage Payment Method Users Modal ── */}
+      <ModalGestionarUsuariosMetodo
+        metodo={managingMethodTarget}
+        usuarios={usuarios}
+        isSubmitting={isUpdatingMethodUsers}
+        onClose={() => setManagingMethodTarget(null)}
+        onSubmit={handleUpdateMethodUsers}
       />
 
       {/* ── Collaborator Invitation Modal ── */}

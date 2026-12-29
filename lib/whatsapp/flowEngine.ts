@@ -834,6 +834,52 @@ export async function routerMensajeWhatsApp({
       return { status: 'categoria_texto_no_reconocido' };
     }
 
+    // D.3. Subflujo: Selección de Método de Pago por Texto (solo métodos asignados al usuario activo)
+    if (sesion.estado === 'ESPERANDO_METODO_PAGO' && sesion.datos_temporales?.extraccion_ocr) {
+      const assignedMethods = await fetchAssignedActivePaymentMethods({
+        supabase,
+        empresaId,
+        empleadoId,
+      });
+
+      if (assignedMethods.length === 0) {
+        return await abortForMissingAssignedPaymentMethods({ supabase, telefono, empleadoId });
+      }
+
+      const exactMatch = assignedMethods.find(
+        (m, idx) =>
+          m.nombre.toLowerCase() === textoLimpio || String(idx + 1) === textoLimpio
+      );
+      const partialMatch =
+        exactMatch ??
+        assignedMethods.find(
+          (m) =>
+            m.nombre.toLowerCase().includes(textoLimpio) ||
+            textoLimpio.includes(m.nombre.toLowerCase())
+        );
+
+      if (partialMatch) {
+        return await routerMensajeWhatsApp({
+          supabase,
+          telefono,
+          tipoMensaje: 'interactive',
+          interactiveReplyId: `MET_SEL_${partialMatch.id}`,
+          interactiveReplyTitle: partialMatch.nombre,
+        });
+      }
+
+      await enviarMensajeWhatsApp(
+        telefono,
+        '💳 No reconocí ese método de pago. Por favor selecciona uno de tus métodos asignados:'
+      );
+      await enviarSelectorMetodosPagoWhatsApp(
+        telefono,
+        assignedMethods,
+        sesion.datos_temporales.metodo_pago_page || 1
+      );
+      return { status: 'metodo_pago_texto_no_reconocido' };
+    }
+
     // E. Subflujo: Confirmación de Gasto por Texto ("SI", "CONFIRMAR", "OK")
     if (sesion.estado === 'ESPERANDO_CONFIRMACION') {
       const afirmaciones = ['si', 'sí', 'confirmar', 'confirmo', 'guardar', 'ok', 'dale', 'listo'];
@@ -931,6 +977,9 @@ export async function routerMensajeWhatsApp({
           break;
         case 'ESPERANDO_CATEGORIA':
           recordatorio = 'Por favor selecciona la *categoría* de gasto de la lista interactiva.';
+          break;
+        case 'ESPERANDO_METODO_PAGO':
+          recordatorio = 'Por favor selecciona el *método de pago* utilizado de la lista interactiva.';
           break;
         case 'ESPERANDO_CONFIRMACION':
           recordatorio = 'Por favor presiona *Confirmar* para guardar el comprobante o escribe cualquier corrección.';
@@ -1363,6 +1412,34 @@ export async function routerMensajeWhatsApp({
 
         sesion.datos_temporales.extraccion_ocr = extraccion;
 
+        // Immediately after selecting the category during a viático rendition, ask for assigned payment method
+        if (!sesion.datos_temporales.es_reembolso) {
+          const assignedMethods = await fetchAssignedActivePaymentMethods({
+            supabase,
+            empresaId,
+            empleadoId,
+          });
+
+          if (assignedMethods.length === 0) {
+            return await abortForMissingAssignedPaymentMethods({ supabase, telefono, empleadoId });
+          }
+
+          sesion.datos_temporales.metodo_pago_id = null;
+          sesion.datos_temporales.metodo_pago_nombre = null;
+          sesion.datos_temporales.metodo_pago_page = 1;
+
+          await actualizarSesion(
+            supabase,
+            telefono,
+            'ESPERANDO_METODO_PAGO',
+            sesion.datos_temporales,
+            empleadoId
+          );
+
+          await enviarSelectorMetodosPagoWhatsApp(telefono, assignedMethods, 1);
+          return { status: 'categoria_seleccionada_esperando_metodo_pago' };
+        }
+
         await actualizarSesion(
           supabase,
           telefono,
@@ -1371,12 +1448,8 @@ export async function routerMensajeWhatsApp({
           empleadoId
         );
 
-        const confirmType = sesion.datos_temporales.es_reembolso
-          ? 'REEMBOLSO_DIRECTO'
-          : 'VIATICO_ASIGNADO';
-
         await enviarConfirmacionGastoInteractiva(telefono, extraccion, {
-          tipo: confirmType,
+          tipo: 'REEMBOLSO_DIRECTO',
           nombreProyecto: sesion.datos_temporales.evaluacion_saldo?.nombre_proyecto,
           evaluacion: sesion.datos_temporales.evaluacion_saldo as EvaluacionSobregiro | undefined,
           dailyLimitAlert: evalLimite.alerta_whatsapp,
@@ -1392,6 +1465,76 @@ export async function routerMensajeWhatsApp({
         await actualizarSesion(supabase, telefono, 'ESPERANDO_CATEGORIA', sesion.datos_temporales, empleadoId);
         await enviarSelectorCategoriasWhatsApp(supabase, telefono, empresaId, page);
         return { status: 'categoria_paginacion' };
+      }
+    }
+
+    // ─── 11c. SELECCIÓN DE MÉTODO DE PAGO ASIGNADO AL USUARIO ───
+    if (sesion.estado === 'ESPERANDO_METODO_PAGO' && sesion.datos_temporales?.extraccion_ocr) {
+      const assignedMethods = await fetchAssignedActivePaymentMethods({
+        supabase,
+        empresaId,
+        empleadoId,
+      });
+
+      if (assignedMethods.length === 0) {
+        return await abortForMissingAssignedPaymentMethods({ supabase, telefono, empleadoId });
+      }
+
+      if (interactiveReplyId.startsWith('MET_PAGE_')) {
+        const page = parseInt(interactiveReplyId.replace('MET_PAGE_', ''), 10) || 1;
+        sesion.datos_temporales.metodo_pago_page = page;
+        await actualizarSesion(
+          supabase,
+          telefono,
+          'ESPERANDO_METODO_PAGO',
+          sesion.datos_temporales,
+          empleadoId
+        );
+        await enviarSelectorMetodosPagoWhatsApp(telefono, assignedMethods, page);
+        return { status: 'metodo_pago_paginacion' };
+      }
+
+      if (interactiveReplyId.startsWith('MET_SEL_')) {
+        const metodoId = interactiveReplyId.replace('MET_SEL_', '').trim();
+        const matchedMethod = assignedMethods.find((m) => m.id === metodoId);
+
+        if (!matchedMethod) {
+          await enviarMensajeWhatsApp(
+            telefono,
+            '⚠️ Ese método de pago no está activo o no está asignado a tu usuario.'
+          );
+          await enviarSelectorMetodosPagoWhatsApp(
+            telefono,
+            assignedMethods,
+            sesion.datos_temporales.metodo_pago_page || 1
+          );
+          return { status: 'metodo_pago_no_habilitado' };
+        }
+
+        sesion.datos_temporales.metodo_pago_id = matchedMethod.id;
+        sesion.datos_temporales.metodo_pago_nombre = matchedMethod.nombre;
+
+        await actualizarSesion(
+          supabase,
+          telefono,
+          'ESPERANDO_CONFIRMACION',
+          sesion.datos_temporales,
+          empleadoId
+        );
+
+        const confirmType = sesion.datos_temporales.es_reembolso
+          ? 'REEMBOLSO_DIRECTO'
+          : 'VIATICO_ASIGNADO';
+
+        await enviarConfirmacionGastoInteractiva(telefono, sesion.datos_temporales.extraccion_ocr, {
+          tipo: confirmType,
+          nombreProyecto: sesion.datos_temporales.evaluacion_saldo?.nombre_proyecto,
+          evaluacion: sesion.datos_temporales.evaluacion_saldo as EvaluacionSobregiro | undefined,
+          dailyLimitAlert: sesion.datos_temporales.alerta_limite_diario,
+          metodoPagoNombre: matchedMethod.nombre,
+        });
+
+        return { status: 'metodo_pago_seleccionado' };
       }
     }
 
@@ -1433,6 +1576,8 @@ export async function routerMensajeWhatsApp({
       mensajeAyuda = '📁 Por favor selecciona a cuál de tus viáticos o reembolso asignar la factura recibida.';
     } else if (sesion.estado === 'ESPERANDO_CATEGORIA') {
       mensajeAyuda = '🏷️ Por favor selecciona la *categoría* de gasto de la lista interactiva.';
+    } else if (sesion.estado === 'ESPERANDO_METODO_PAGO') {
+      mensajeAyuda = '💳 Por favor selecciona el *método de pago* utilizado de la lista interactiva.';
     } else if (sesion.estado === 'ESPERANDO_CONFIRMACION') {
       mensajeAyuda = '📄 Por favor presiona *Confirmar* para guardar el comprobante o *Volver al Menú* para cancelarlo.';
     }
@@ -2296,6 +2441,8 @@ async function manejarCorreccionTextoComprobante({
     tipo: sesion.datos_temporales?.es_reembolso ? 'REEMBOLSO_DIRECTO' : 'VIATICO_ASIGNADO',
     nombreProyecto: evaluacionActualizada?.nombre_proyecto,
     evaluacion: evaluacionActualizada,
+    dailyLimitAlert: sesion.datos_temporales?.alerta_limite_diario,
+    metodoPagoNombre: sesion.datos_temporales?.metodo_pago_nombre || undefined,
   });
 
   return { status: 'gasto_corregido_y_reenviado' };
@@ -2334,6 +2481,29 @@ async function persistirGastoDefinitivo(
   );
   const estadoFinal = (esSobregiro || excedeLimiteDiario || requiereAprobacionFiscal) ? 'REQUIERE_APROBACION_ESPECIAL' : 'PENDIENTE';
   const targetViaticoId = datos.viatico_id || null;
+
+  // Defense-in-depth: re-verify that selected payment method is active and assigned to active user inside empresaId
+  let targetMetodoPagoId: string | null = null;
+  let targetMetodoPagoNombre: string | null = datos.metodo_pago_nombre || null;
+  if (!datos.es_reembolso && datos.metodo_pago_id) {
+    const assignedMethods = await fetchAssignedActivePaymentMethods({
+      supabase,
+      empresaId,
+      empleadoId,
+    });
+    const verifiedMethod = assignedMethods.find((m) => m.id === datos.metodo_pago_id);
+    if (!verifiedMethod) {
+      await resetearSesion(supabase, telefono, empleadoId);
+      await enviarBotonesWhatsApp(
+        telefono,
+        '⚠️ El método de pago seleccionado ya no está habilitado o asignado a tu usuario. Por favor vuelve a intentarlo.',
+        [{ id: 'VOLVER_MENU', title: '⬅️ Volver al Menú' }]
+      );
+      return { status: 'metodo_pago_no_habilitado' };
+    }
+    targetMetodoPagoId = verifiedMethod.id;
+    targetMetodoPagoNombre = verifiedMethod.nombre;
+  }
 
   /**
    * @name resolveProjectFromViatico
@@ -2403,6 +2573,7 @@ async function persistirGastoDefinitivo(
     solicitud_id: targetViaticoId,
     viatico_id: targetViaticoId,
     proyecto_id: targetProyectoId,
+    metodo_pago_id: targetMetodoPagoId,
     es_reembolso: Boolean(datos.es_reembolso),
     comercio: ocr.nombre_comercio,
     rif_comercio: ocr.rif_comercio || null,
@@ -2468,6 +2639,8 @@ async function persistirGastoDefinitivo(
       exento: ocr.exento_ves,
       igtf: ocr.igtf_ves,
       url_comprobante: urlComprobante,
+      metodo_pago_id: targetMetodoPagoId,
+      metodo_pago_nombre: targetMetodoPagoNombre,
       pais_gasto: ocr.pais_gasto,
       estado_region: ocr.estado_region,
       ciudad: ocr.ciudad,
@@ -2556,6 +2729,9 @@ async function persistirGastoDefinitivo(
   await resetearSesion(supabase, telefono, empleadoId);
 
   let mensajeExito = '✅ *¡Comprobante guardado con éxito!*\nLos datos contables han sido registrados en la plataforma web.';
+  if (targetMetodoPagoNombre) {
+    mensajeExito += `\n💳 *Método de Pago:* ${targetMetodoPagoNombre}`;
+  }
   if (esSobregiro) {
     mensajeExito += `\n\n⚠️ *Nota de Auditoría:* Debido al sobregiro de *$${evaluacion?.sobregiro_usd.toFixed(2)} USD*, el comprobante ha sido marcado como *Requiere Aprobación Especial* para liquidación.`;
   }
@@ -2614,6 +2790,187 @@ async function persistirGastoDefinitivo(
 // ─────────────────────────────────────────────────────────────────────────────
 
 export { enviarMenuPrincipalListMessage };
+
+interface WhatsAppAssignedPaymentMethod {
+  id: string;
+  nombre: string;
+  icono: string;
+}
+
+const PAYMENT_METHOD_EMOJI_MAP: Record<string, string> = {
+  'credit-card': '💳',
+  wallet: '👛',
+  banknote: '💵',
+  landmark: '🏦',
+  'arrow-left-right': '🔄',
+  coins: '🪙',
+  smartphone: '📱',
+  receipt: '🧾',
+};
+
+const PAYMENT_METHOD_DESC_MAP: Record<string, string> = {
+  'credit-card': 'Tarjeta Crédito / Débito',
+  wallet: 'Tarjeta Corporativa / Billetera',
+  banknote: 'Efectivo / Caja Chica',
+  landmark: 'Cuenta Bancaria',
+  'arrow-left-right': 'Transferencia / Zelle',
+  coins: 'Divisas / Multimoneda',
+  smartphone: 'Pago Móvil / App Digital',
+  receipt: 'Vale / Recibo Corporativo',
+};
+
+/**
+ * @name fetchAssignedActivePaymentMethods
+ * @description [Security & Business Logic]: Retrieves active corporate payment methods
+ * assigned strictly to the active WhatsApp user (`empleadoId`, applies uniformly to both
+ * `EMPLOYEE` and `ADMIN` roles) via `metodo_pago_usuarios` within `empresaId`.
+ */
+async function fetchAssignedActivePaymentMethods({
+  supabase,
+  empresaId,
+  empleadoId,
+}: {
+  supabase: SupabaseClient;
+  empresaId: string;
+  empleadoId: string;
+}): Promise<WhatsAppAssignedPaymentMethod[]> {
+  const { data: assignedRows, error: assignErr } = await supabase
+    .from('metodo_pago_usuarios')
+    .select('metodo_pago_id')
+    .eq('empresa_id', empresaId)
+    .eq('usuario_id', empleadoId);
+
+  if (assignErr) {
+    console.error('❌ Error fetching user payment method assignments:', assignErr);
+    return [];
+  }
+
+  const assignedMethodIds = Array.from(
+    new Set(
+      (assignedRows ?? [])
+        .map((row) => row.metodo_pago_id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    )
+  );
+
+  if (assignedMethodIds.length === 0) {
+    return [];
+  }
+
+  const primaryRes = await supabase
+    .from('metodos_pago')
+    .select('id, nombre, icono, activo')
+    .eq('empresa_id', empresaId)
+    .eq('activo', true)
+    .in('id', assignedMethodIds)
+    .order('nombre');
+
+  if (!primaryRes.error && primaryRes.data) {
+    return primaryRes.data.map((m) => ({
+      id: m.id,
+      nombre: m.nombre,
+      icono: m.icono || 'credit-card',
+    }));
+  }
+
+  const fallbackRes = await supabase
+    .from('metodos_pago')
+    .select('id, nombre')
+    .eq('empresa_id', empresaId)
+    .in('id', assignedMethodIds)
+    .order('nombre');
+
+  if (fallbackRes.error || !fallbackRes.data) {
+    console.error('❌ Error querying assigned WhatsApp payment methods:', fallbackRes.error || primaryRes.error);
+    return [];
+  }
+
+  return fallbackRes.data.map((m) => ({
+    id: m.id,
+    nombre: m.nombre,
+    icono: 'credit-card',
+  }));
+}
+
+/**
+ * @name abortForMissingAssignedPaymentMethods
+ * @description [Business Logic]: Safely resets WhatsApp session and informs the active user
+ * when they have zero assigned active payment methods inside their company.
+ */
+async function abortForMissingAssignedPaymentMethods({
+  supabase,
+  telefono,
+  empleadoId,
+}: {
+  supabase: SupabaseClient;
+  telefono: string;
+  empleadoId: string;
+}): Promise<{ status: string }> {
+  await resetearSesion(supabase, telefono, empleadoId);
+  await enviarBotonesWhatsApp(
+    telefono,
+    '⚠️ *No tienes métodos de pago asignados para rendir viáticos.*\nContacta a tu administrador para que te habilite al menos un método de pago en Rendy.',
+    [{ id: 'VOLVER_MENU', title: '⬅️ Volver al Menú' }]
+  );
+  return { status: 'sin_metodos_pago_asignados' };
+}
+
+/**
+ * @name enviarSelectorMetodosPagoWhatsApp
+ * @description [Business Logic]: Sends a WhatsApp interactive list displaying the user's
+ * assigned active payment methods with representative icons and optional pagination.
+ */
+async function enviarSelectorMetodosPagoWhatsApp(
+  telefono: string,
+  methods: WhatsAppAssignedPaymentMethod[],
+  page = 1
+): Promise<void> {
+  const PAGE_SIZE = 8;
+  const totalPages = Math.max(1, Math.ceil(methods.length / PAGE_SIZE));
+  const safePage = Math.max(1, Math.min(page, totalPages));
+  const offset = (safePage - 1) * PAGE_SIZE;
+  const slice = methods.slice(offset, offset + PAGE_SIZE);
+
+  const filas: WhatsAppRow[] = slice.map((m) => {
+    const emoji = PAYMENT_METHOD_EMOJI_MAP[m.icono] || '💳';
+    const descLabel = PAYMENT_METHOD_DESC_MAP[m.icono] || 'Método asignado';
+    const safeTitle = [...`${emoji} ${m.nombre}`].slice(0, 24).join('');
+    return {
+      id: `MET_SEL_${m.id}`,
+      title: safeTitle,
+      description: descLabel.slice(0, 72),
+    };
+  });
+
+  if (safePage < totalPages) {
+    filas.push({
+      id: `MET_PAGE_${safePage + 1}`,
+      title: '➡️ Ver más métodos',
+      description: `Página ${safePage + 1} de ${totalPages}`,
+    });
+  }
+
+  filas.push({
+    id: 'VOLVER_MENU',
+    title: '⬅️ Volver al Menú',
+    description: 'Cancelar esta operación',
+  });
+
+  const bodyText =
+    safePage === 1
+      ? '💳 *Selecciona el Método de Pago:*\n\nElige el medio de pago con el que realizaste este gasto (solo métodos asignados a tu usuario):'
+      : `💳 *Métodos de Pago (Página ${safePage}/${totalPages}):*\n\nSelecciona el medio de pago utilizado:`;
+
+  await enviarListaWhatsApp(
+    telefono,
+    bodyText,
+    'Ver Métodos',
+    '💳 Método de Pago',
+    filas,
+    'Rendy • Control de Gastos',
+    'Tus Métodos Asignados'
+  );
+}
 
 /**
  * @name enviarSelectorCategoriasWhatsApp
@@ -2745,6 +3102,7 @@ async function enviarConfirmacionGastoInteractiva(
     nombreProyecto?: string;
     evaluacion?: EvaluacionSobregiro;
     dailyLimitAlert?: string | null;
+    metodoPagoNombre?: string;
   }
 ) {
   let cuerpo = `🏢 *Comercio:* ${ocr.nombre_comercio}\n`;
@@ -2752,6 +3110,9 @@ async function enviarConfirmacionGastoInteractiva(
   // Category line
   if (ocr.categoria) {
     cuerpo += `🏷️ *Categoría:* ${ocr.categoria}\n`;
+  }
+  if (contexto.metodoPagoNombre) {
+    cuerpo += `💳 *Método de Pago:* ${contexto.metodoPagoNombre}\n`;
   }
   const tituloMonto = ocr.tiene_validez_fiscal === false ? 'Total Comprobante' : 'Total Factura';
   if (ocr.moneda === 'VES') {

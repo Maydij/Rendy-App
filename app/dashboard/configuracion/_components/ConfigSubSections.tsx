@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import type { CategoriaGasto } from '@/lib/types/categoria';
 import { RolBadge } from './RolBadge';
+import { resolvePaymentMethodVisual } from './PaymentMethodIcon';
 import {
   formatPhoneDisplay,
   formatProjectCurrencies,
@@ -226,17 +227,17 @@ export function ProyectosTabSection({
 
 export function MetodosTabSection({
   metodos,
-  newMetodo,
   isPending,
-  onNewMetodoChange,
-  onCrearMetodo,
+  onOpenNewMethodModal,
+  onManageMethodUsers,
+  onToggleMetodo,
   onEliminarMetodo,
 }: {
   metodos: Metodo[];
-  newMetodo: string;
   isPending: boolean;
-  onNewMetodoChange: (val: string) => void;
-  onCrearMetodo: () => void;
+  onOpenNewMethodModal: () => void;
+  onManageMethodUsers: (metodo: Metodo) => void;
+  onToggleMetodo: (id: string, nextActive: boolean) => void;
   onEliminarMetodo: (id: string) => void;
 }) {
   return (
@@ -247,88 +248,140 @@ export function MetodosTabSection({
             Métodos de Pago Corporativos
           </h2>
           <p className="text-xs sm:text-sm text-on-surface-variant mt-0.5">
-            Los métodos configurados aquí aparecen en los desplegables de WhatsApp al registrar gastos corporativos.
+            Configura medios de pago, ícono representativo y qué colaboradores están habilitados para usarlos.
           </p>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto">
-          <input
-            id="config-new-metodo-input"
-            value={newMetodo}
-            onChange={(e) => onNewMetodoChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                onCrearMetodo();
-              }
-            }}
-            placeholder="Ej: Tarjeta Corporativa…"
-            className="flex-1 sm:w-56 px-3.5 py-2 rounded-xl bg-surface-container-lowest text-xs sm:text-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-1 focus:ring-primary"
-          />
-          <button
-            id="config-add-metodo-btn"
-            type="button"
-            disabled={isPending || !newMetodo.trim()}
-            onClick={onCrearMetodo}
-            className="px-4 py-2 rounded-full bg-primary-container hover:bg-primary-fixed text-on-primary-container text-xs font-bold inline-flex items-center gap-1.5 shadow-[0_0_16px_rgba(0,229,153,0.25)] disabled:opacity-50 shrink-0 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Agregar</span>
-          </button>
-        </div>
+        <button
+          id="config-add-metodo-btn"
+          type="button"
+          disabled={isPending}
+          onClick={onOpenNewMethodModal}
+          className="px-4 py-2.5 rounded-full bg-primary-container hover:bg-primary-fixed text-on-primary-container text-xs font-bold inline-flex items-center justify-center gap-1.5 shadow-[0_0_20px_rgba(0,229,153,0.25)] disabled:opacity-50 self-start sm:self-auto shrink-0 cursor-pointer transition-colors"
+        >
+          <Plus className="w-4 h-4" />
+          <span>Crear Método de Pago</span>
+        </button>
       </div>
 
       {metodos.length === 0 ? (
         <div className="py-10 text-center rounded-xl bg-surface-container-lowest/60 border border-dashed border-surface-container-highest/40 text-xs sm:text-sm text-on-surface-variant">
-          No hay métodos de pago registrados aún.
+          No hay métodos de pago registrados aún. Haz clic en{' '}
+          <strong className="text-on-surface">&quot;Crear Método de Pago&quot;</strong> para añadir uno.
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {metodos.map((m) => {
-            const lower = m.nombre.toLowerCase();
-            const isCard = lower.includes('tarjeta') || lower.includes('card');
-            const isCash = lower.includes('efectivo') || lower.includes('caja');
-            const IconComp = isCard ? CreditCard : isCash ? Banknote : ArrowLeftRight;
-            const iconColor = isCard
-              ? 'text-secondary'
-              : isCash
-              ? 'text-tertiary-fixed'
-              : 'text-primary';
+            const visual = resolvePaymentMethodVisual(m.nombre, m.icono);
+            const IconComp = visual.Icon;
+            const isActive = m.activo !== false;
+            const participants = m.participantes ?? [];
 
             return (
               <div
                 key={m.id}
-                className="p-5 rounded-2xl bg-surface-container hover:bg-surface-container-high/60 transition-all flex flex-col justify-between gap-5"
+                className="p-4 sm:p-5 rounded-2xl bg-surface-container hover:bg-surface-container-high/60 transition-all flex flex-col justify-between gap-4"
               >
-                <div className="flex items-start justify-between">
-                  <div
-                    className={`w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center ${iconColor}`}
-                  >
-                    <IconComp className="w-5 h-5" />
+                {/* Header: chosen icon + name + toggle/delete actions */}
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`w-10 h-10 rounded-xl bg-surface-container-high flex items-center justify-center shrink-0 ${visual.colorClass}`}
+                    >
+                      <IconComp className="w-5 h-5" />
+                    </div>
+                    <div className="flex flex-col min-w-0">
+                      <span className="text-sm font-bold text-on-surface truncate">
+                        {m.nombre}
+                      </span>
+                      <span
+                        className={`text-[11px] font-semibold flex items-center gap-1.5 mt-0.5 ${
+                          isActive ? 'text-primary' : 'text-on-surface-variant'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            isActive ? 'bg-primary' : 'bg-outline'
+                          }`}
+                        />
+                        {isActive ? 'Activo' : 'Pausado'}
+                      </span>
+                    </div>
                   </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isPending}
+                      onClick={() => onToggleMetodo(m.id, !isActive)}
+                      className="p-1.5 rounded-lg bg-surface-container-lowest hover:bg-surface-container-highest text-on-surface-variant hover:text-on-surface transition-colors cursor-pointer"
+                      title={isActive ? 'Pausar método de pago' : 'Activar método de pago'}
+                    >
+                      {isActive ? (
+                        <X className="w-3.5 h-3.5" />
+                      ) : (
+                        <Check className="w-3.5 h-3.5 text-primary" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isPending}
+                      onClick={() => onEliminarMetodo(m.id)}
+                      className="p-1.5 rounded-lg bg-error-container/20 text-error hover:bg-error-container/35 transition-colors cursor-pointer"
+                      title="Eliminar método de pago"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Metadata row */}
+                <div className="flex items-center justify-between gap-2 text-[11px] text-on-surface-variant">
+                  <span className="font-mono" suppressHydrationWarning>
+                    Alta: {new Date(m.creado_en).toLocaleDateString('es-VE')}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-surface-container-lowest font-semibold text-on-surface/80">
+                    {visual.badge}
+                  </span>
+                </div>
+
+                {/* Assigned collaborators bar */}
+                <div className="pt-3 border-t border-surface-container-highest/20 flex flex-col gap-2.5">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-on-surface/90">
+                    <Users className="w-3.5 h-3.5 text-primary" />
+                    {participants.length}{' '}
+                    {participants.length === 1
+                      ? 'usuario asignado'
+                      : 'usuarios asignados'}
+                  </span>
+
+                  {participants.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {participants.slice(0, 3).map((member) => (
+                        <span
+                          key={member.id}
+                          className="px-2 py-0.5 rounded-md bg-surface-container-lowest text-[10px] font-medium text-on-surface-variant truncate max-w-[130px]"
+                        >
+                          {member.nombre}
+                        </span>
+                      ))}
+                      {participants.length > 3 && (
+                        <span className="px-2 py-0.5 rounded-md bg-primary/12 text-[10px] font-bold text-primary">
+                          +{participants.length - 3} más
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     disabled={isPending}
-                    onClick={() => onEliminarMetodo(m.id)}
-                    className="p-2 rounded-lg bg-error-container/20 text-error hover:bg-error-container/35 transition-colors cursor-pointer"
-                    title="Eliminar método de pago"
+                    onClick={() => onManageMethodUsers(m)}
+                    className="w-full px-3 py-2 rounded-xl bg-surface-container-lowest hover:bg-surface-container-highest text-xs font-semibold text-primary inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Agregar / Gestionar Usuarios</span>
                   </button>
-                </div>
-
-                <div className="flex flex-col gap-1 min-w-0">
-                  <span className="text-sm sm:text-base font-bold text-on-surface truncate">
-                    {m.nombre}
-                  </span>
-                  <span className="text-[11px] text-on-surface-variant font-mono" suppressHydrationWarning>
-                    Alta: {new Date(m.creado_en).toLocaleDateString('es-VE')}
-                  </span>
-                </div>
-
-                <div className="pt-2.5 border-t border-surface-container-highest/25 flex items-center gap-1.5 text-[11px] text-primary font-medium">
-                  <span className="w-1.5 h-1.5 rounded-full bg-primary" />
-                  <span>Disponible en WhatsApp</span>
                 </div>
               </div>
             );
@@ -591,11 +644,13 @@ export function EmployeeOrganizacionView({
   empresa,
   myUser,
   proyectos,
+  metodos,
   categorias,
 }: {
   empresa: Empresa | null;
   myUser: Usuario | undefined;
   proyectos: Proyecto[];
+  metodos: Metodo[];
   categorias: CategoriaGasto[];
 }) {
   const activeCategories = categorias.filter((c) => c.activa);
@@ -710,6 +765,42 @@ export function EmployeeOrganizacionView({
                 </span>
               </div>
             ))}
+          </div>
+        )}
+      </div>
+
+      {/* Assigned Payment Methods Read-Only (strictly displays methods assigned to this employee) */}
+      <div className="rounded-2xl bg-surface-container-low p-5 sm:p-6 relative z-10 shadow-sm">
+        <h2 className="text-base font-bold text-on-surface">Mis Métodos de Pago Asignados</h2>
+        <p className="text-xs text-on-surface-variant mb-4">
+          Medios de pago corporativos habilitados específicamente para tu usuario.
+        </p>
+
+        {metodos.length === 0 ? (
+          <div className="py-8 text-center text-xs text-on-surface-variant rounded-xl bg-surface-container-lowest/60 border border-dashed border-surface-container-highest/40">
+            No tienes métodos de pago asignados actualmente.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {metodos.map((method) => {
+              const visual = resolvePaymentMethodVisual(method.nombre, method.icono);
+              const MethodIcon = visual.Icon;
+              return (
+                <div
+                  key={method.id}
+                  className="flex items-center gap-3 p-3.5 rounded-xl bg-surface-container"
+                >
+                  <div
+                    className={`w-9 h-9 rounded-lg bg-surface-container-high flex items-center justify-center shrink-0 ${visual.colorClass}`}
+                  >
+                    <MethodIcon className="w-4 h-4" />
+                  </div>
+                  <span className="text-sm font-bold text-on-surface truncate">
+                    {method.nombre}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
