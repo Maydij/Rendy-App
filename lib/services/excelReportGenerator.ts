@@ -77,6 +77,53 @@ const BORDER_TOTAL: Partial<ExcelJS.Borders> = {
   right: { style: 'thin', color: { argb: COLORS.borderGray } },
 };
 
+/**
+ * @name sanitizeExcelText
+ * @description [Compliance Helper]: Strips illegal XML 1.0 control characters and enforces
+ * Excel's 32,767-character cell boundary so malformed OCR data cannot corrupt `.xlsx` output.
+ */
+function sanitizeExcelText(value: unknown, maxLength = 32000): string {
+  if (value == null) return '—';
+  const cleaned = String(value).replace(
+    /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g,
+    ' '
+  );
+  return cleaned.length > maxLength ? cleaned.slice(0, maxLength) : cleaned;
+}
+
+/**
+ * @name writeProofHyperlinkOrLabel
+ * @description [Helper]: Safely writes HTTP(S) proof links inside Excel's URL length limit,
+ * avoiding massive `data:` URIs or oversized strings in OOXML cells.
+ */
+function writeProofHyperlinkOrLabel(
+  cell: ExcelJS.Cell,
+  url: unknown,
+  label: string,
+  defaultColor = COLORS.textDark
+): void {
+  if (typeof url === 'string') {
+    const trimmed = url.trim();
+    if (/^https?:\/\//i.test(trimmed) && trimmed.length <= 2048) {
+      cell.value = { text: label, hyperlink: trimmed };
+      cell.font = {
+        name: 'Calibri',
+        size: 9,
+        color: { argb: 'FF2563EB' },
+        underline: true,
+      };
+      return;
+    }
+    if (trimmed.startsWith('data:')) {
+      cell.value = 'Comprobante embebido';
+      cell.font = { name: 'Calibri', size: 9, color: { argb: defaultColor } };
+      return;
+    }
+  }
+  cell.value = sanitizeExcelText(url);
+  cell.font = { name: 'Calibri', size: 9, color: { argb: defaultColor } };
+}
+
 /* ─────────────────────────────────────────────────────────────
  * Main Generator
  * ───────────────────────────────────────────────────────────── */
@@ -784,14 +831,13 @@ function buildExpenseDetailSheet(
       const cell = row.getCell(colIdx + 1);
       const val = rowData[col.key];
 
-      if (col.key === 'receiptUrl' && val && typeof val === 'string' && val.startsWith('http')) {
-        cell.value = {
-          text: 'Ver Comprobante',
-          hyperlink: val,
-        };
-        cell.font = { name: 'Calibri', size: 9, color: { argb: 'FF2563EB' }, underline: true };
+      if (col.key === 'receiptUrl') {
+        writeProofHyperlinkOrLabel(cell, val, 'Ver Comprobante');
+      } else if (typeof val === 'number') {
+        cell.value = Number.isFinite(val) ? val : 0;
+        cell.font = { name: 'Calibri', size: 9, color: { argb: COLORS.textDark } };
       } else {
-        cell.value = val as ExcelJS.CellValue;
+        cell.value = sanitizeExcelText(val);
         cell.font = { name: 'Calibri', size: 9, color: { argb: COLORS.textDark } };
       }
 
@@ -1188,23 +1234,18 @@ function buildReimbursementsSheet(
       const cell = row.getCell(colIdx + 1);
       const val = rowData[col.key];
 
-      if (
-        (col.key === 'receiptUrl' || col.key === 'paymentProofUrl') &&
-        typeof val === 'string' &&
-        val.startsWith('http')
-      ) {
-        cell.value = {
-          text: col.key === 'paymentProofUrl' ? 'Ver Pago' : 'Ver Comprobante',
-          hyperlink: val,
-        };
-        cell.font = {
-          name: 'Calibri',
-          size: 9,
-          color: { argb: 'FF2563EB' },
-          underline: true,
-        };
+      if (col.key === 'receiptUrl' || col.key === 'paymentProofUrl') {
+        writeProofHyperlinkOrLabel(
+          cell,
+          val,
+          col.key === 'paymentProofUrl' ? 'Ver Pago' : 'Ver Comprobante'
+        );
       } else {
-        cell.value = (val ?? '—') as ExcelJS.CellValue;
+        if (typeof val === 'number') {
+          cell.value = Number.isFinite(val) ? val : 0;
+        } else {
+          cell.value = sanitizeExcelText(val);
+        }
         cell.font = {
           name: 'Calibri',
           size: 9,
@@ -1645,11 +1686,15 @@ function buildUsaTaxBreakdownSheet(
 
     cellVals.forEach(([colLetter, val, fmt, isLink, isTaxHighlight]) => {
       const c = sheet.getCell(`${colLetter}${currentRow}`);
-      if (isLink && val && typeof val === 'string' && val.startsWith('http')) {
-        c.value = { text: 'Ver Comprobante', hyperlink: val };
-        c.font = { name: 'Calibri', size: 9, color: { argb: 'FF2563EB' }, underline: true };
+      if (isLink) {
+        writeProofHyperlinkOrLabel(c, val, 'Ver Comprobante');
       } else {
-        c.value = val;
+        c.value =
+          typeof val === 'number'
+            ? Number.isFinite(val)
+              ? val
+              : 0
+            : sanitizeExcelText(val);
         c.font = {
           name: 'Calibri',
           size: 9,

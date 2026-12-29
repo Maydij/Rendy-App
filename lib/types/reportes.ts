@@ -80,6 +80,35 @@ export interface ReportExpenseItem {
   documentType?: string;
 }
 
+export interface ReportHistoryItem {
+  id: string;
+  reportName: string;
+  format: string;
+  filters: ReportFilters;
+  totalExpenses: number;
+  totalUsd: number;
+  totalVes: number;
+  createdAt: string;
+  userName: string;
+}
+
+export interface ExportReportResult {
+  success: boolean;
+  error?: string;
+  base64?: string;
+  filename?: string;
+  totalCount?: number;
+  totalUsd?: number;
+  detectedCurrencies?: string[];
+  historyItem?: ReportHistoryItem;
+}
+
+export interface FilterOptions {
+  projects: { id: string; name: string }[];
+  employees: { id: string; name: string }[];
+  currencies: string[];
+}
+
 /**
  * @name resolveNormalizedReportScope
  * @description [Business Logic]: Maps UI and legacy history filter values into one of
