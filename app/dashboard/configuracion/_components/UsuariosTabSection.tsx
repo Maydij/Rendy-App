@@ -19,12 +19,10 @@ import {
   Clock,
   CheckCircle2,
   ArrowRight,
-  CreditCard,
-  Banknote,
-  ArrowLeftRight,
   Wallet,
 } from 'lucide-react';
 import { RolBadge } from './RolBadge';
+import { resolvePaymentMethodVisual } from './PaymentMethodIcon';
 import { formatPhoneDisplay, type Metodo, type PendingInvitation, type Usuario } from './types';
 
 interface UsuariosTabSectionProps {
@@ -36,17 +34,6 @@ interface UsuariosTabSectionProps {
   onDarDeBaja: (usuario: Usuario) => void;
   onReactivar: (usuario: Usuario) => void;
   onNavigateToMetodos: () => void;
-}
-
-function resolveMethodIcon(name: string) {
-  const lower = name.toLowerCase();
-  if (lower.includes('tarjeta') || lower.includes('card') || lower.includes('visa') || lower.includes('master')) {
-    return { Icon: CreditCard, colorClass: 'text-secondary', badge: 'CORPORATIVO' };
-  }
-  if (lower.includes('efectivo') || lower.includes('caja') || lower.includes('cash')) {
-    return { Icon: Banknote, colorClass: 'text-tertiary-fixed', badge: 'EFECTIVO' };
-  }
-  return { Icon: ArrowLeftRight, colorClass: 'text-primary', badge: 'TRANSFERENCIA' };
 }
 
 export function UsuariosTabSection({
@@ -475,7 +462,8 @@ export function UsuariosTabSection({
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {metodos.slice(0, 3).map((m) => {
-              const { Icon, colorClass, badge } = resolveMethodIcon(m.nombre);
+              const { Icon, colorClass, badge } = resolvePaymentMethodVisual(m.nombre, m.icono);
+              const assignedCount = (m.participantes ?? []).length;
               return (
                 <div
                   key={m.id}
@@ -498,14 +486,14 @@ export function UsuariosTabSection({
                       {m.nombre}
                     </span>
                     <span className="text-[11px] text-on-surface-variant font-mono">
-                      Activo en flujo operativo
+                      {assignedCount} {assignedCount === 1 ? 'usuario asignado' : 'usuarios asignados'}
                     </span>
                   </div>
 
                   <div className="flex items-center justify-between pt-2.5 border-t border-surface-container-highest/25">
                     <span className="text-[11px] text-primary flex items-center gap-1.5 font-medium">
                       <span className="w-1.5 h-1.5 rounded-full bg-primary" />
-                      Disponible en WhatsApp
+                      {m.activo !== false ? 'Activo en organización' : 'Pausado'}
                     </span>
                     <ArrowRight className="w-4 h-4 text-outline group-hover:text-on-surface transition-colors" />
                   </div>

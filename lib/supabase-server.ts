@@ -43,7 +43,17 @@ export type Database = {
     id: string;
     empresa_id: string;
     nombre: string;
+    icono: string;
+    activo: boolean;
     creado_en: string;
+    updated_at: string;
+  };
+  metodo_pago_usuarios: {
+    id: string;
+    empresa_id: string;
+    metodo_pago_id: string;
+    usuario_id: string;
+    created_at: string;
   };
   solicitudes_viaticos: {
     id: string;

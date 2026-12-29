@@ -32,6 +32,8 @@ export type EstadoConversacion =
   | 'RESOLVIENDO_DESTINO_FOTO'
   // Subflow: Dynamic Category Selection
   | 'ESPERANDO_CATEGORIA'
+  // Subflow: Assigned Payment Method Selection (Rendición de Viáticos)
+  | 'ESPERANDO_METODO_PAGO'
   // Final Review & Persistence
   | 'ESPERANDO_CONFIRMACION';
 
@@ -128,6 +130,9 @@ export interface DatosTemporalesSesion {
   media_id?: string;
   es_pdf?: boolean;
   categoria_page?: number;
+  metodo_pago_id?: string | null;
+  metodo_pago_nombre?: string | null;
+  metodo_pago_page?: number;
   excede_limite?: boolean;
   alerta_limite_diario?: string | null;
   aviso_inactividad_enviado?: boolean;

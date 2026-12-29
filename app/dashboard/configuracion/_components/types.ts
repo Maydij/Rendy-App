@@ -87,10 +87,115 @@ export function formatPhoneDisplay(phone?: string | null): string {
   return `+${digits}`;
 }
 
+export const PAYMENT_METHOD_ICON_KEYS = [
+  'credit-card',
+  'wallet',
+  'banknote',
+  'landmark',
+  'arrow-left-right',
+  'coins',
+  'smartphone',
+  'receipt',
+] as const;
+
+export type PaymentMethodIconKey = (typeof PAYMENT_METHOD_ICON_KEYS)[number];
+
+export interface PaymentMethodIconOption {
+  id: PaymentMethodIconKey;
+  label: string;
+  shortLabel: string;
+  badge: string;
+  accentClass: string;
+}
+
+export const PAYMENT_METHOD_ICON_OPTIONS: ReadonlyArray<PaymentMethodIconOption> = [
+  {
+    id: 'credit-card',
+    label: 'Tarjeta Crédito / Débito',
+    shortLabel: 'Tarjeta',
+    badge: 'TARJETA',
+    accentClass: 'text-secondary',
+  },
+  {
+    id: 'wallet',
+    label: 'Tarjeta Corporativa / Billetera',
+    shortLabel: 'Corporativa',
+    badge: 'CORPORATIVO',
+    accentClass: 'text-primary',
+  },
+  {
+    id: 'banknote',
+    label: 'Efectivo / Caja Chica',
+    shortLabel: 'Efectivo',
+    badge: 'EFECTIVO',
+    accentClass: 'text-tertiary-fixed',
+  },
+  {
+    id: 'landmark',
+    label: 'Cuenta Bancaria',
+    shortLabel: 'Banco',
+    badge: 'BANCO',
+    accentClass: 'text-secondary',
+  },
+  {
+    id: 'arrow-left-right',
+    label: 'Transferencia / Zelle',
+    shortLabel: 'Transferencia',
+    badge: 'TRANSFERENCIA',
+    accentClass: 'text-primary',
+  },
+  {
+    id: 'coins',
+    label: 'Divisas / Multimoneda',
+    shortLabel: 'Divisas',
+    badge: 'DIVISAS',
+    accentClass: 'text-tertiary-fixed',
+  },
+  {
+    id: 'smartphone',
+    label: 'Pago Móvil / App Digital',
+    shortLabel: 'Digital',
+    badge: 'DIGITAL',
+    accentClass: 'text-secondary',
+  },
+  {
+    id: 'receipt',
+    label: 'Vale / Recibo Corporativo',
+    shortLabel: 'Vale',
+    badge: 'CORPORATIVO',
+    accentClass: 'text-primary',
+  },
+];
+
+/**
+ * @name resolvePaymentMethodIconKey
+ * @description [UI Helper]: Returns a validated PaymentMethodIconKey from stored DB metadata
+ * or infers an appropriate default from the payment method display name for legacy rows.
+ */
+export function resolvePaymentMethodIconKey(
+  nombre: string,
+  icono?: string | null
+): PaymentMethodIconKey {
+  if (icono && (PAYMENT_METHOD_ICON_KEYS as readonly string[]).includes(icono)) {
+    return icono as PaymentMethodIconKey;
+  }
+  const lower = (nombre || '').toLowerCase();
+  if (lower.includes('efectivo') || lower.includes('caja')) return 'banknote';
+  if (lower.includes('zelle') || lower.includes('transfer')) return 'arrow-left-right';
+  if (lower.includes('billetera') || lower.includes('wallet')) return 'wallet';
+  if (lower.includes('banco') || lower.includes('cuenta')) return 'landmark';
+  if (lower.includes('movil') || lower.includes('móvil') || lower.includes('app')) return 'smartphone';
+  if (lower.includes('divisa') || lower.includes('usd') || lower.includes('crypto')) return 'coins';
+  return 'credit-card';
+}
+
 export type Metodo = {
   id: string;
   nombre: string;
+  icono?: string | null;
+  activo?: boolean;
   creado_en: string;
+  participantes?: ProyectoParticipant[];
 };
 
 export type SubscriptionInfo = {

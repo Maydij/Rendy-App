@@ -239,7 +239,7 @@ export async function exportAccountingReportAction(
       let expenseType: 'Viático' | 'Reembolso' | 'Tarjeta Corporativa' = 'Viático';
       if (g.es_reembolso) {
         expenseType = 'Reembolso';
-      } else if (g.metodo_pago_id) {
+      } else if (g.metodo_pago_id && !g.viatico_id && !g.solicitud_id) {
         expenseType = 'Tarjeta Corporativa';
       }
 

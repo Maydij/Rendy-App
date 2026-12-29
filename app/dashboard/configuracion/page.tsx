@@ -2,15 +2,43 @@ import { supabaseServer } from '@/lib/supabase-server';
 import { requireAuthenticatedSession } from '@/lib/auth/session-context';
 import ConfiguracionClient from './configuracion-client';
 import { obtenerCategoriasEmpresa } from './actions';
-import type { Proyecto, ProyectoParticipant, Usuario } from './_components/types';
+import type { Metodo, Proyecto, ProyectoParticipant, Usuario } from './_components/types';
 
 export const dynamic = 'force-dynamic';
+
+/**
+ * @name groupParticipantsByEntity
+ * @description [Utility]: Indexes tenant member assignments onto parent entities
+ * (projects or payment methods) from junction rows without exposing external users.
+ */
+function groupParticipantsByEntity<T extends Record<string, string>>(
+  links: T[],
+  entityKey: keyof T,
+  userById: Map<string, Usuario>
+): Map<string, ProyectoParticipant[]> {
+  const map = new Map<string, ProyectoParticipant[]>();
+  for (const link of links) {
+    const member = userById.get(link.usuario_id);
+    if (!member) continue;
+
+    const entityId = link[entityKey];
+    const current = map.get(entityId) ?? [];
+    current.push({
+      id: member.id,
+      nombre: member.nombre,
+      email: member.email ?? null,
+    });
+    map.set(entityId, current);
+  }
+  return map;
+}
 
 /**
  * @name loadAdminConfigData
  * @description [Business Logic & Tenant Isolation]: Fetches complete organization config,
  * team members, projects (with location, multi-currency list, and assigned participants),
- * payment methods, billing subscription, and categories strictly for an ADMIN session.
+ * payment methods (with visual icons and assigned collaborators), billing subscription,
+ * and categories strictly for an ADMIN session.
  */
 async function loadAdminConfigData(empresaId: string) {
   const [
@@ -18,7 +46,8 @@ async function loadAdminConfigData(empresaId: string) {
     { data: usuarios },
     proyectosPrimaryRes,
     proyectoUsuariosRes,
-    { data: metodos },
+    metodosPrimaryRes,
+    metodoUsuariosRes,
     { data: subscription },
     { data: pendingInvitations },
     categorias,
@@ -34,7 +63,15 @@ async function loadAdminConfigData(empresaId: string) {
       .from('proyecto_usuarios')
       .select('proyecto_id, usuario_id')
       .eq('empresa_id', empresaId),
-    supabaseServer.from('metodos_pago').select('*').eq('empresa_id', empresaId).order('creado_en'),
+    supabaseServer
+      .from('metodos_pago')
+      .select('id, nombre, icono, activo, creado_en')
+      .eq('empresa_id', empresaId)
+      .order('creado_en'),
+    supabaseServer
+      .from('metodo_pago_usuarios')
+      .select('metodo_pago_id, usuario_id')
+      .eq('empresa_id', empresaId),
     supabaseServer.from('subscriptions').select('*').eq('empresa_id', empresaId).maybeSingle(),
     supabaseServer
       .from('employee_invitations')
@@ -65,26 +102,42 @@ async function loadAdminConfigData(empresaId: string) {
     proyectosRows = legacyProjects ?? [];
   }
 
+  let metodosRows: Array<{
+    id: string;
+    nombre: string;
+    icono?: string | null;
+    activo?: boolean;
+    creado_en: string;
+  }> = metodosPrimaryRes.data ?? [];
+
+  // Fallback for environments where migration 020 has not been applied yet
+  if (metodosPrimaryRes.error) {
+    const { data: legacyMethods } = await supabaseServer
+      .from('metodos_pago')
+      .select('id, nombre, creado_en')
+      .eq('empresa_id', empresaId)
+      .order('creado_en');
+    metodosRows = legacyMethods ?? [];
+  }
+
   const proyectoUsuarios = proyectoUsuariosRes.error ? [] : (proyectoUsuariosRes.data ?? []);
+  const metodoUsuarios = metodoUsuariosRes.error ? [] : (metodoUsuariosRes.data ?? []);
 
   const userById = new Map<string, Usuario>();
   for (const user of (usuarios ?? []) as Usuario[]) {
     userById.set(user.id, user);
   }
 
-  const participantsByProject = new Map<string, ProyectoParticipant[]>();
-  for (const link of proyectoUsuarios) {
-    const member = userById.get(link.usuario_id);
-    if (!member) continue;
-
-    const current = participantsByProject.get(link.proyecto_id) ?? [];
-    current.push({
-      id: member.id,
-      nombre: member.nombre,
-      email: member.email ?? null,
-    });
-    participantsByProject.set(link.proyecto_id, current);
-  }
+  const participantsByProject = groupParticipantsByEntity(
+    proyectoUsuarios,
+    'proyecto_id',
+    userById
+  );
+  const participantsByMethod = groupParticipantsByEntity(
+    metodoUsuarios,
+    'metodo_pago_id',
+    userById
+  );
 
   const enrichedProyectos: Proyecto[] = proyectosRows.map((proj) => ({
     id: proj.id,
@@ -98,11 +151,20 @@ async function loadAdminConfigData(empresaId: string) {
     participantes: participantsByProject.get(proj.id) ?? [],
   }));
 
+  const enrichedMetodos: Metodo[] = metodosRows.map((met) => ({
+    id: met.id,
+    nombre: met.nombre,
+    icono: met.icono ?? null,
+    activo: met.activo !== false,
+    creado_en: met.creado_en,
+    participantes: participantsByMethod.get(met.id) ?? [],
+  }));
+
   return {
     empresa,
     usuarios: usuarios ?? [],
     proyectos: enrichedProyectos,
-    metodos: metodos ?? [],
+    metodos: enrichedMetodos,
     subscription: subscription ?? null,
     pendingInvitations: pendingInvitations ?? [],
     categorias: categorias ?? [],
@@ -112,29 +174,40 @@ async function loadAdminConfigData(empresaId: string) {
 /**
  * @name loadEmployeeConfigData
  * @description [Security & Role Projection]: Fetches only the authenticated EMPLOYEE's
- * company banner, their own profile, active spending policy categories, and strictly
- * the `{ id, nombre, activo, creado_en }` projection of projects they are assigned to.
- * Hides location, currencies, budgets, other employees, and admin billing metadata.
+ * company banner, their own profile, active spending policy categories, strictly
+ * `{ id, nombre, activo, creado_en }` of assigned projects, and strictly assigned
+ * active payment methods (`{ id, nombre, icono, activo, creado_en }`).
+ * Never exposes unassigned entities, other collaborators, or billing metadata.
  */
 async function loadEmployeeConfigData(empresaId: string, userId: string) {
-  const [{ data: empresa }, { data: myUsers }, { data: myAssignments }, categorias] =
-    await Promise.all([
-      supabaseServer.from('empresas').select('id, nombre, moneda, creado_en').eq('id', empresaId).single(),
-      supabaseServer
-        .from('usuarios')
-        .select('id, nombre, email, telefono_whatsapp, rol, role, department, creado_en, activo')
-        .eq('empresa_id', empresaId)
-        .eq('id', userId),
-      supabaseServer
-        .from('proyecto_usuarios')
-        .select('proyecto_id')
-        .eq('empresa_id', empresaId)
-        .eq('usuario_id', userId),
-      obtenerCategoriasEmpresa(empresaId),
-    ]);
+  const [
+    { data: empresa },
+    { data: myUsers },
+    myProjectAssignmentsRes,
+    myMethodAssignmentsRes,
+    categorias,
+  ] = await Promise.all([
+    supabaseServer.from('empresas').select('id, nombre, moneda, creado_en').eq('id', empresaId).single(),
+    supabaseServer
+      .from('usuarios')
+      .select('id, nombre, email, telefono_whatsapp, rol, role, department, creado_en, activo')
+      .eq('empresa_id', empresaId)
+      .eq('id', userId),
+    supabaseServer
+      .from('proyecto_usuarios')
+      .select('proyecto_id')
+      .eq('empresa_id', empresaId)
+      .eq('usuario_id', userId),
+    supabaseServer
+      .from('metodo_pago_usuarios')
+      .select('metodo_pago_id')
+      .eq('empresa_id', empresaId)
+      .eq('usuario_id', userId),
+    obtenerCategoriasEmpresa(empresaId),
+  ]);
 
   const assignedProjectIds = Array.from(
-    new Set((myAssignments ?? []).map((row) => row.proyecto_id))
+    new Set((myProjectAssignmentsRes.data ?? []).map((row) => row.proyecto_id))
   );
 
   let assignedProjects: Proyecto[] = [];
@@ -155,11 +228,48 @@ async function loadEmployeeConfigData(empresaId: string, userId: string) {
     }));
   }
 
+  const assignedMethodIds = myMethodAssignmentsRes.error
+    ? []
+    : Array.from(new Set((myMethodAssignmentsRes.data ?? []).map((row) => row.metodo_pago_id)));
+
+  let assignedMethods: Metodo[] = [];
+  if (assignedMethodIds.length > 0) {
+    const primaryRes = await supabaseServer
+      .from('metodos_pago')
+      .select('id, nombre, icono, activo, creado_en')
+      .eq('empresa_id', empresaId)
+      .in('id', assignedMethodIds)
+      .eq('activo', true)
+      .order('creado_en');
+
+    if (!primaryRes.error && primaryRes.data) {
+      assignedMethods = primaryRes.data.map((m) => ({
+        id: m.id,
+        nombre: m.nombre,
+        icono: m.icono ?? null,
+        activo: m.activo !== false,
+        creado_en: m.creado_en,
+      }));
+    } else if (primaryRes.error) {
+      const { data: legacyMethods } = await supabaseServer
+        .from('metodos_pago')
+        .select('id, nombre, creado_en')
+        .eq('empresa_id', empresaId)
+        .in('id', assignedMethodIds)
+        .order('creado_en');
+      assignedMethods = (legacyMethods ?? []).map((m) => ({
+        id: m.id,
+        nombre: m.nombre,
+        creado_en: m.creado_en,
+      }));
+    }
+  }
+
   return {
     empresa,
     usuarios: myUsers ?? [],
     proyectos: assignedProjects,
-    metodos: [],
+    metodos: assignedMethods,
     subscription: null,
     pendingInvitations: [],
     categorias: categorias ?? [],
