@@ -91,6 +91,7 @@ interface ConfiguracionClientProps {
   isAdmin?: boolean;
   currentUserId?: string;
   currentUserName?: string;
+  initialTab?: ConfigTabId;
 }
 
 const CURRENCY_OPTIONS: ReadonlyArray<{ code: string; label: string }> = [
@@ -160,9 +161,14 @@ export default function ConfiguracionClient({
   categorias: initCategorias = [],
   isAdmin = true,
   currentUserId,
+  initialTab = 'usuarios',
 }: ConfiguracionClientProps) {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<ConfigTabId>('usuarios');
+  const [activeTab, setActiveTab] = useState<ConfigTabId>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [moneda, setMoneda] = useState<string>(empresa?.moneda || 'USD');
   const [usuarios, setUsuarios] = useState<Usuario[]>(initUsuarios);
   const [proyectos, setProyectos] = useState<Proyecto[]>(initProyectos);

@@ -28,6 +28,11 @@ import { getExchangeRates, convertAmount, formatCurrency, normalizeMoneda } from
 import { DashboardInteractiveShell } from '@/components/dashboard/DashboardInteractiveShell';
 import type { FtuxState } from '@/app/actions/ftux.actions';
 import { obtenerKpisReembolsos } from '@/lib/services/reembolsos.service';
+import {
+  buildProjectSpendBreakdown,
+  formatExecutionPercentage,
+  type ProjectBudgetRecord,
+} from '@/lib/dashboard/projectBudget';
 
 const fmt = formatCurrency;
 
@@ -147,15 +152,38 @@ async function getDashboardData(empresaId: string, role?: string, userId?: strin
     .select('id, monto_solicitado, monto_aprobado, moneda, estado, usuario_id, proyecto_id')
     .eq('empresa_id', empresaId);
 
-  if (role === 'EMPLOYEE' && userId) {
+  const isAdmin = role === 'ADMIN';
+
+  if (!isAdmin && userId) {
     gastosQuery = gastosQuery.eq('usuario_id', userId);
     solicitudesQuery = solicitudesQuery.eq('usuario_id', userId);
   }
 
+  // Strictly project budget columns for ADMIN only; EMPLOYEE never reads budget fields
+  const fetchProjectsForDashboard = async (): Promise<ProjectBudgetRecord[]> => {
+    if (isAdmin) {
+      const primaryRes = await supabaseServer
+        .from('proyectos')
+        .select('id, nombre, presupuesto, moneda_presupuesto')
+        .eq('empresa_id', empresaId);
+
+      if (!primaryRes.error && primaryRes.data) {
+        return primaryRes.data;
+      }
+    }
+
+    const baseRes = await supabaseServer
+      .from('proyectos')
+      .select('id, nombre')
+      .eq('empresa_id', empresaId);
+
+    return baseRes.data ?? [];
+  };
+
   const [
     { data: gastos },
     { data: solicitudes },
-    { data: proyectos },
+    proyectos,
     { data: usuarios },
     { data: empresa },
     rates,
@@ -163,11 +191,7 @@ async function getDashboardData(empresaId: string, role?: string, userId?: strin
   ] = await Promise.all([
     gastosQuery,
     solicitudesQuery,
-    supabaseServer
-      .from('proyectos')
-      .select('id, nombre')
-      .eq('empresa_id', empresaId)
-      .eq('activo', true),
+    fetchProjectsForDashboard(),
     supabaseServer
       .from('usuarios')
       .select('id, nombre, email, telefono_whatsapp')
@@ -178,7 +202,7 @@ async function getDashboardData(empresaId: string, role?: string, userId?: strin
       .eq('id', empresaId)
       .single(),
     getExchangeRates(),
-    obtenerKpisReembolsos(empresaId, role === 'EMPLOYEE' ? userId : undefined),
+    obtenerKpisReembolsos(empresaId, !isAdmin ? userId : undefined),
   ]);
 
   const moneda = normalizeMoneda(empresa?.moneda ?? 'USD');
@@ -192,8 +216,7 @@ async function getDashboardData(empresaId: string, role?: string, userId?: strin
   let mJustificados = 0;
 
   const byCurrency: Record<string, number> = {};
-  const byProject: Record<string, { nombre: string; total: number }> = {};
-  const proyMap = Object.fromEntries((proyectos ?? []).map((p) => [p.id, p.nombre]));
+  const proyMap = Object.fromEntries(proyectos.map((p) => [p.id, p.nombre]));
   const usuMap = Object.fromEntries(
     (usuarios ?? []).map((u) => [u.id, { nombre: u.nombre, email: u.email, telefono: u.telefono_whatsapp }])
   );
@@ -211,14 +234,6 @@ async function getDashboardData(empresaId: string, role?: string, userId?: strin
 
     totalGastado += valInBase;
     if (g.solicitud_id) mJustificados += valInBase;
-
-    // Strict project isolation: only corporate expenses with a registered project
-    // are included in the Project breakdown.
-    if (!g.es_reembolso && g.proyecto_id) {
-      const pid = g.proyecto_id;
-      if (!byProject[pid]) byProject[pid] = { nombre: proyMap[pid] ?? 'Proyecto desconocido', total: 0 };
-      byProject[pid].total += valInBase;
-    }
   }
 
   let viaticosAprobados = 0;
@@ -230,11 +245,20 @@ async function getDashboardData(empresaId: string, role?: string, userId?: strin
     }
   }
 
-  const projectBreakdown = Object.values(byProject)
-    .sort((a, b) => b.total - a.total)
-    .slice(0, 5);
-  const maxProj = projectBreakdown[0]?.total ?? 1;
-  const totalProjectSpending = projectBreakdown.reduce((acc, p) => acc + p.total, 0);
+  const { items: projectBreakdown, totalProjectSpending } = buildProjectSpendBreakdown({
+    gastos: allGastos.map((g) => ({
+      proyecto_id: g.proyecto_id,
+      es_reembolso: g.es_reembolso,
+      monto: g.monto,
+      moneda: g.moneda,
+      datos_ocr: g.datos_ocr as Record<string, unknown> | null,
+    })),
+    projects: proyectos,
+    baseCurrency: moneda,
+    rates,
+    role,
+    limit: 5,
+  });
 
   // Proportional breakdown for currencies
   const currencyBreakdownRaw = Object.entries(byCurrency).map(([cur, total]) => {
@@ -305,10 +329,7 @@ async function getDashboardData(empresaId: string, role?: string, userId?: strin
     reembolsosKpis,
     recentGastos,
     recentReembolsos,
-    projectBreakdown: projectBreakdown.map((p) => ({
-      ...p,
-      pct: Math.round((p.total / maxProj) * 100),
-    })),
+    projectBreakdown,
     totalProjectSpending,
     currencyBreakdown,
     proyMap,
@@ -325,7 +346,7 @@ async function getDashboardData(empresaId: string, role?: string, userId?: strin
  */
 export default async function DashboardPage() {
   const session = await requireAuthenticatedSession();
-  const isEmployee = session.role === 'EMPLOYEE';
+  const isEmployee = session.role !== 'ADMIN';
   const {
     moneda,
     empresa,
@@ -814,9 +835,62 @@ export default async function DashboardPage() {
                     { dot: 'bg-secondary', bar: 'bg-secondary', shadow: 'shadow-[0_0_12px_rgba(76,215,246,0.3)]', text: 'text-secondary' },
                   ];
                   const scheme = colors[idx % colors.length];
+                  const hasBudgetExecution =
+                    !isEmployee &&
+                    p.pct !== null &&
+                    p.budgetAmount !== null &&
+                    p.budgetCurrency !== null &&
+                    p.spentInBudgetCurrency !== null;
 
+                  if (hasBudgetExecution && p.pct !== null && p.budgetAmount !== null && p.budgetCurrency !== null && p.spentInBudgetCurrency !== null) {
+                    const barWidthPct = Math.min(
+                      100,
+                      Math.max(p.spentInBudgetCurrency > 0 ? 4 : 0, p.pct)
+                    );
+                    const pctLabel = `${formatExecutionPercentage(p.pct)}%`;
+                    const pctClass = p.isOverBudget ? 'text-error' : scheme.text;
+                    const barClass = p.isOverBudget
+                      ? 'bg-error shadow-[0_0_12px_rgba(239,68,68,0.4)]'
+                      : `${scheme.bar} ${scheme.shadow}`;
+
+                    return (
+                      <div key={p.id} className="flex flex-col gap-2 min-w-0">
+                        <div className="flex items-center justify-between font-label-md text-sm gap-2 min-w-0">
+                          <div className="flex items-center gap-2 min-w-0 flex-1">
+                            <span className={`w-2 h-2 rounded-full ${p.isOverBudget ? 'bg-error' : scheme.dot} shrink-0`} />
+                            <span className="font-semibold text-on-surface truncate min-w-0" title={p.nombre}>
+                              {p.nombre}
+                            </span>
+                          </div>
+                          <span className={`${pctClass} font-bold text-xs shrink-0`}>
+                            {pctLabel}
+                          </span>
+                        </div>
+                        <div className="w-full h-2.5 rounded-full bg-surface-container-highest overflow-hidden">
+                          <div
+                            className={`h-full ${barClass} rounded-full transition-all duration-500`}
+                            style={{ width: `${barWidthPct}%` }}
+                          />
+                        </div>
+                        <div className="flex flex-wrap justify-between items-center font-label-sm text-on-surface-variant text-xs gap-x-2 gap-y-0.5 min-w-0">
+                          <span className="truncate">
+                            {p.isOverBudget ? 'Sobregiro presupuestario' : 'Ejecución presupuestaria'}
+                          </span>
+                          <span className="font-semibold text-on-surface shrink-0">
+                            {fmt(p.spentInBudgetCurrency, p.budgetCurrency)} de{' '}
+                            {fmt(p.budgetAmount, p.budgetCurrency)} de presupuesto
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  // Projects without a configured budget (or EMPLOYEE view): never show budget or percentage
                   return (
-                    <div key={p.nombre} className="flex flex-col gap-2 min-w-0">
+                    <div
+                      key={p.id}
+                      className="flex flex-col gap-2 p-3 rounded-xl bg-surface-container min-w-0"
+                    >
                       <div className="flex items-center justify-between font-label-md text-sm gap-2 min-w-0">
                         <div className="flex items-center gap-2 min-w-0 flex-1">
                           <span className={`w-2 h-2 rounded-full ${scheme.dot} shrink-0`} />
@@ -824,17 +898,17 @@ export default async function DashboardPage() {
                             {p.nombre}
                           </span>
                         </div>
-                        <span className={`${scheme.text} font-bold text-xs shrink-0`}>{p.pct}%</span>
-                      </div>
-                      <div className="w-full h-2.5 rounded-full bg-surface-container-highest overflow-hidden">
-                        <div
-                          className={`h-full ${scheme.bar} ${scheme.shadow} rounded-full transition-all duration-500`}
-                          style={{ width: `${p.pct}%` }}
-                        />
+                        {!isEmployee && (
+                          <span className="text-[10px] font-medium text-on-surface-variant px-2 py-0.5 rounded-full bg-surface-container-lowest shrink-0">
+                            Sin presupuesto
+                          </span>
+                        )}
                       </div>
                       <div className="flex justify-between items-center font-label-sm text-on-surface-variant text-xs gap-2 min-w-0">
-                        <span className="truncate">Ejecución Presupuestaria</span>
-                        <span className="font-semibold text-on-surface shrink-0">{fmt(p.total, moneda)}</span>
+                        <span className="truncate">Gasto registrado</span>
+                        <span className="font-semibold text-on-surface shrink-0">
+                          {fmt(p.totalInBase, moneda)}
+                        </span>
                       </div>
                     </div>
                   );
@@ -847,14 +921,16 @@ export default async function DashboardPage() {
               <span className="font-label-sm uppercase tracking-wider text-on-surface-variant text-[10px] sm:text-[11px] font-bold">
                 Acciones rápidas
               </span>
-              <div className="grid grid-cols-2 gap-2">
-                <Link
-                  href="/dashboard/solicitudes"
-                  className="flex items-center justify-center gap-2 p-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface font-label-sm text-xs font-semibold transition-colors"
-                >
-                  <PlusCircle size={16} className="text-primary shrink-0" />
-                  <span className="truncate">Asignar cupo</span>
-                </Link>
+              <div className={`grid gap-2 ${isEmployee ? 'grid-cols-1' : 'grid-cols-2'}`}>
+                {!isEmployee && (
+                  <Link
+                    href="/dashboard/configuracion?tab=proyectos"
+                    className="flex items-center justify-center gap-2 p-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface font-label-sm text-xs font-semibold transition-colors"
+                  >
+                    <PlusCircle size={16} className="text-primary shrink-0" />
+                    <span className="truncate">Asignar presupuesto</span>
+                  </Link>
+                )}
                 <Link
                   href="/dashboard/reportes"
                   className="flex items-center justify-center gap-2 p-2.5 rounded-xl bg-surface-container hover:bg-surface-container-high text-on-surface font-label-sm text-xs font-semibold transition-colors"
