@@ -92,9 +92,18 @@ export interface ReportHistoryItem {
   userName: string;
 }
 
+export type ReportExportErrorCode =
+  | 'NO_DATA_TO_EXPORT'
+  | 'VALIDATION_ERROR'
+  | 'AUTH_ERROR'
+  | 'FORBIDDEN'
+  | 'INTERNAL_ERROR';
+
 export interface ExportReportResult {
   success: boolean;
   error?: string;
+  empty?: boolean;
+  code?: ReportExportErrorCode;
   base64?: string;
   filename?: string;
   totalCount?: number;
@@ -126,4 +135,22 @@ export function resolveNormalizedReportScope(
     return 'GASTOS';
   }
   return 'ALL';
+}
+
+/**
+ * @name formatNoDataToExportMessage
+ * @description [Business Logic]: Returns a clear user-facing Spanish message explaining
+ * why Excel generation was skipped for the selected export scope and active filters.
+ */
+export function formatNoDataToExportMessage(
+  expenseType?: ReportExpenseTypeFilter
+): string {
+  const scope = resolveNormalizedReportScope(expenseType);
+  if (scope === 'REEMBOLSOS') {
+    return 'No hay reembolsos para exportar con los filtros seleccionados.';
+  }
+  if (scope === 'GASTOS') {
+    return 'No hay gastos para exportar con los filtros seleccionados.';
+  }
+  return 'No hay gastos ni reembolsos para exportar con los filtros seleccionados.';
 }

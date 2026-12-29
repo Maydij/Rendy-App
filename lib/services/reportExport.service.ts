@@ -11,12 +11,17 @@ import { z } from 'zod';
 import { supabaseServer } from '@/lib/supabase-server';
 import { normalizeMoneda, getExchangeRates } from '@/lib/currency';
 import { computeFiscalBreakdown } from '@/lib/services/taxRulesEngine';
-import { generateAccountingExcelReport } from '@/lib/services/excelReportGenerator';
+import {
+  generateAccountingExcelReport,
+  NoDataToExportError,
+} from '@/lib/services/excelReportGenerator';
 import type { AuthenticatedSessionPayload } from '@/lib/security/session';
 import {
+  formatNoDataToExportMessage,
   resolveNormalizedReportScope,
   type ReportExpenseItem,
   type ReportExpenseTypeFilter,
+  type ReportExportErrorCode,
   type ReportExportScope,
   type ReportFilters,
   type ReportHistoryItem,
@@ -49,6 +54,8 @@ export interface GeneratedReportBinaryResult {
   success: boolean;
   statusCode: number;
   error?: string;
+  empty?: boolean;
+  code?: ReportExportErrorCode;
   buffer?: Uint8Array;
   filename?: string;
   totalCount?: number;
@@ -584,17 +591,22 @@ export async function executeAccountingReportExport(
     }
 
     const totalCount = normalizedExpenses.length;
-    if (totalCount === 0) {
-      const emptyTarget =
-        exportScope === 'REEMBOLSOS'
-          ? 'solicitudes de reembolso'
-          : exportScope === 'GASTOS'
-            ? 'gastos operativos'
-            : 'gastos ni reembolsos';
+    const regularCount = normalizedExpenses.filter((item) => !item.isReimbursement).length;
+    const reimbursementsCount = normalizedExpenses.filter((item) => item.isReimbursement).length;
+    const hasApplicableRecords =
+      exportScope === 'REEMBOLSOS'
+        ? reimbursementsCount > 0
+        : exportScope === 'GASTOS'
+          ? regularCount > 0
+          : totalCount > 0 && (regularCount > 0 || reimbursementsCount > 0);
+
+    if (!hasApplicableRecords) {
       return {
         success: false,
         statusCode: 404,
-        error: `No se encontraron ${emptyTarget} para los filtros seleccionados.`,
+        empty: true,
+        code: 'NO_DATA_TO_EXPORT',
+        error: formatNoDataToExportMessage(rawTypeFilter),
       };
     }
 
@@ -699,10 +711,20 @@ export async function executeAccountingReportExport(
       historyItem,
     };
   } catch (error) {
+    if (error instanceof NoDataToExportError) {
+      return {
+        success: false,
+        statusCode: 404,
+        empty: true,
+        code: 'NO_DATA_TO_EXPORT',
+        error: error.message,
+      };
+    }
     console.error('❌ [executeAccountingReportExport] Fatal error during report generation:', error);
     return {
       success: false,
       statusCode: 500,
+      code: 'INTERNAL_ERROR',
       error:
         error instanceof Error
           ? error.message

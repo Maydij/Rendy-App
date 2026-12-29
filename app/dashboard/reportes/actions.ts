@@ -54,6 +54,8 @@ export async function exportAccountingReportAction(
       return {
         success: false,
         error: result.error || 'Error inesperado al generar el archivo Excel.',
+        empty: result.empty,
+        code: result.code,
       };
     }
 
