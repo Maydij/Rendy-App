@@ -7,15 +7,17 @@
  * multi-jurisdiction fiscal filter configurator, and export audit log table.
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   BookOpen,
   ShieldCheck,
   ReceiptText,
   CheckCircle2,
+  AlertTriangle,
   DollarSign,
   Wallet,
+  X,
 } from 'lucide-react';
 import { useReportGenerator } from '../_hooks/useReportGenerator';
 import { ReportFilterPanel } from './ReportFilterPanel';
@@ -55,6 +57,28 @@ export function ReportesClient({
 }: ReportesClientProps) {
   const router = useRouter();
   const [historyList, setHistoryList] = useState<ReportHistoryItem[]>(initialHistory);
+  const [toastState, setToastState] = useState<{
+    type: 'warning' | 'error' | 'success';
+    message: string;
+  } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = useCallback(
+    (type: 'warning' | 'error' | 'success', message: string) => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      setToastState({ type, message });
+      toastTimerRef.current = setTimeout(() => {
+        setToastState(null);
+      }, 4800);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   // Proactively purge legacy localStorage key to eliminate cross-session residue
   useEffect(() => {
@@ -75,6 +99,7 @@ export function ReportesClient({
     format,
     isGenerating,
     errorMessage,
+    errorCode,
     lastResult,
     setFormat,
     updateFilter,
@@ -82,9 +107,17 @@ export function ReportesClient({
     handleExport,
   } = useReportGenerator();
 
-  const onTriggerExport = async () => {
-    const result = await handleExport();
-    if (result && result.historyItem) {
+  const executeExportAndRefresh = async (savedFilters?: ReportFilters) => {
+    const result = await handleExport(savedFilters);
+    if (!result.success) {
+      showToast(
+        result.empty || result.code === 'NO_DATA_TO_EXPORT' ? 'warning' : 'error',
+        result.error || 'No se pudo generar el reporte.'
+      );
+      return;
+    }
+
+    if (result.historyItem) {
       setHistoryList((prev) =>
         [
           result.historyItem!,
@@ -99,22 +132,9 @@ export function ReportesClient({
     }
   };
 
-  const onReExportHistory = async (savedFilters: ReportFilters) => {
-    const result = await handleExport(savedFilters);
-    if (result && result.historyItem) {
-      setHistoryList((prev) =>
-        [
-          result.historyItem!,
-          ...prev.filter(
-            (p) =>
-              p.id !== result.historyItem!.id &&
-              p.reportName !== result.historyItem!.reportName
-          ),
-        ].slice(0, 30)
-      );
-      router.refresh();
-    }
-  };
+  const onTriggerExport = () => executeExportAndRefresh();
+  const onReExportHistory = (savedFilters: ReportFilters) =>
+    executeExportAndRefresh(savedFilters);
 
   const latestAuditDate = historyList[0]?.createdAt
     ? new Date(historyList[0].createdAt)
@@ -286,6 +306,7 @@ export function ReportesClient({
         format={format}
         isGenerating={isGenerating}
         errorMessage={errorMessage}
+        errorCode={errorCode}
         lastResult={lastResult}
         projects={projects}
         employees={employees}
@@ -307,6 +328,36 @@ export function ReportesClient({
         onReExport={onReExportHistory}
         onRefresh={() => router.refresh()}
       />
+
+      {/* Floating Feedback Toast */}
+      {toastState && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed bottom-5 right-5 z-50 max-w-md rounded-xl px-4 py-3 shadow-2xl border backdrop-blur-md flex items-start gap-2.5 text-xs sm:text-sm transition-all ${
+            toastState.type === 'warning'
+              ? 'bg-[#1a1812]/95 border-amber-500/40 text-amber-200'
+              : toastState.type === 'error'
+                ? 'bg-[#1e1416]/95 border-error/40 text-error'
+                : 'bg-[#101c17]/95 border-primary/40 text-primary'
+          }`}
+        >
+          {toastState.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          )}
+          <span className="flex-1 leading-relaxed">{toastState.message}</span>
+          <button
+            type="button"
+            onClick={() => setToastState(null)}
+            aria-label="Cerrar notificación"
+            className="opacity-70 hover:opacity-100 transition-opacity cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

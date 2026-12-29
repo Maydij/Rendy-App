@@ -16,7 +16,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     const session = await resolveAuthenticatedSession();
     if (!session) {
       return NextResponse.json(
-        { error: 'Tu sesión expiró. Por favor recarga la página o inicia sesión nuevamente.' },
+        {
+          error: 'Tu sesión expiró. Por favor recarga la página o inicia sesión nuevamente.',
+          code: 'AUTH_ERROR',
+          empty: false,
+        },
         { status: 401 }
       );
     }
@@ -26,7 +30,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       rawBody = await request.json();
     } catch {
       return NextResponse.json(
-        { error: 'El cuerpo de la solicitud de exportación no es JSON válido.' },
+        {
+          error: 'El cuerpo de la solicitud de exportación no es JSON válido.',
+          code: 'VALIDATION_ERROR',
+          empty: false,
+        },
         { status: 400 }
       );
     }
@@ -35,7 +43,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     if (!result.success || !result.buffer || !result.filename) {
       return NextResponse.json(
-        { error: result.error || 'Ocurrió un error al generar el archivo Excel.' },
+        {
+          error: result.error || 'Ocurrió un error al generar el archivo Excel.',
+          empty: Boolean(result.empty),
+          code: result.code || 'VALIDATION_ERROR',
+        },
         { status: result.statusCode || 400 }
       );
     }

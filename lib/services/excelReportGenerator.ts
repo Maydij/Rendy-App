@@ -13,12 +13,28 @@ import ExcelJS from 'exceljs';
 import { US_STATE_NAMES_MAP } from './usaTaxEngine';
 import { FISCAL_REPORT_DISCLAIMER } from '../constants/disclaimers';
 import {
+  formatNoDataToExportMessage,
   resolveNormalizedReportScope,
   type ReportExpenseItem,
   type ReportExpenseTypeFilter,
   type ReportExportScope,
   type ReportFilters,
 } from '@/lib/types/reportes';
+
+/**
+ * @name NoDataToExportError
+ * @description [Business Logic]: Controlled domain error raised when no records exist
+ * for the requested export scope, ensuring empty `.xlsx` files are never produced.
+ */
+export class NoDataToExportError extends Error {
+  readonly code = 'NO_DATA_TO_EXPORT' as const;
+  readonly empty = true as const;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'NoDataToExportError';
+  }
+}
 
 export type {
   ReportExpenseItem,
@@ -143,6 +159,17 @@ export async function generateAccountingExcelReport(
   const exportScope = resolveNormalizedReportScope(filters.expenseType);
   const regularExpenses = expenses.filter((item) => !item.isReimbursement);
   const reimbursementItems = expenses.filter((item) => item.isReimbursement);
+
+  const hasDataForScope =
+    exportScope === 'REEMBOLSOS'
+      ? reimbursementItems.length > 0
+      : exportScope === 'GASTOS'
+        ? regularExpenses.length > 0
+        : regularExpenses.length > 0 || reimbursementItems.length > 0;
+
+  if (!hasDataForScope) {
+    throw new NoDataToExportError(formatNoDataToExportMessage(filters.expenseType));
+  }
 
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'Rendy Expense Intelligence';
@@ -854,6 +881,18 @@ function buildExpenseDetailSheet(
     });
   });
 
+  if (expenses.length === 0) {
+    const emptyRow = sheet.getRow(2);
+    emptyRow.height = 24;
+    sheet.mergeCells('A2:J2');
+    const emptyCell = sheet.getCell('A2');
+    emptyCell.value = 'No se registraron gastos operativos para los filtros seleccionados.';
+    emptyCell.font = { name: 'Calibri', size: 9, italic: true, color: { argb: COLORS.textMuted } };
+    emptyCell.alignment = { horizontal: 'left', vertical: 'middle' };
+    appendDisclaimerBannerRow(sheet, 'A', 'K', 4);
+    return;
+  }
+
   // Footer Totals Row
   const totalRowNum = expenses.length + 2;
   const footerRow = sheet.getRow(totalRowNum);
@@ -870,28 +909,26 @@ function buildExpenseDetailSheet(
   labelCell.value = 'TOTALES';
   labelCell.alignment = { horizontal: 'center', vertical: 'middle' };
 
-  if (expenses.length > 0) {
-    const startRow = 2;
-    const endRow = totalRowNum - 1;
+  const startRow = 2;
+  const endRow = totalRowNum - 1;
 
-    // Dynamically calculate column letter for Total USD
-    const totalUsdColIdx = columns.findIndex((c) => c.key === 'totalUsd') + 1;
-    const toColLetter = (n: number) => {
-      let s = '';
-      while (n > 0) {
-        const m = (n - 1) % 26;
-        s = String.fromCharCode(65 + m) + s;
-        n = Math.floor((n - m) / 26);
-      }
-      return s;
-    };
-    const usdColLetter = toColLetter(totalUsdColIdx);
-    const usdCell = footerRow.getCell(totalUsdColIdx);
-    usdCell.value = { formula: `SUM(${usdColLetter}${startRow}:${usdColLetter}${endRow})` };
-    usdCell.numFmt = '$#,##0.00';
-    usdCell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: COLORS.accentGreen } };
-    usdCell.alignment = { horizontal: 'right', vertical: 'middle' };
-  }
+  // Dynamically calculate column letter for Total USD
+  const totalUsdColIdx = columns.findIndex((c) => c.key === 'totalUsd') + 1;
+  const toColLetter = (n: number) => {
+    let s = '';
+    while (n > 0) {
+      const m = (n - 1) % 26;
+      s = String.fromCharCode(65 + m) + s;
+      n = Math.floor((n - m) / 26);
+    }
+    return s;
+  };
+  const usdColLetter = toColLetter(totalUsdColIdx);
+  const usdCell = footerRow.getCell(totalUsdColIdx);
+  usdCell.value = { formula: `SUM(${usdColLetter}${startRow}:${usdColLetter}${endRow})` };
+  usdCell.numFmt = '$#,##0.00';
+  usdCell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: COLORS.accentGreen } };
+  usdCell.alignment = { horizontal: 'right', vertical: 'middle' };
 
   // Informational compliance notice below the AutoFilter data table
   appendDisclaimerBannerRow(sheet, 'A', 'K', totalRowNum + 2);

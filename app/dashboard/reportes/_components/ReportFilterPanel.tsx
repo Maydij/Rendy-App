@@ -26,10 +26,11 @@ import {
 } from 'lucide-react';
 import {
   resolveNormalizedReportScope,
+  type ExportReportResult,
   type ReportExpenseTypeFilter,
+  type ReportExportErrorCode,
   type ReportFilters,
 } from '@/lib/types/reportes';
-import type { ExportReportResult } from '../actions';
 import { FiscalDisclaimerBanner } from '@/components/dashboard/FiscalDisclaimerBanner';
 
 interface OptionItem {
@@ -42,6 +43,7 @@ interface ReportFilterPanelProps {
   format: 'XLSX' | 'PDF';
   isGenerating: boolean;
   errorMessage: string | null;
+  errorCode?: ReportExportErrorCode | null;
   lastResult: ExportReportResult | null;
   projects: OptionItem[];
   employees: OptionItem[];
@@ -90,6 +92,7 @@ export function ReportFilterPanel({
   format,
   isGenerating,
   errorMessage,
+  errorCode,
   lastResult,
   projects,
   employees,
@@ -436,9 +439,17 @@ export function ReportFilterPanel({
       {errorMessage && (
         <div
           role="alert"
-          className="bg-error-container/20 rounded-xl p-3.5 flex items-center gap-2.5 text-error text-xs sm:text-sm relative z-10"
+          className={`rounded-xl p-3.5 flex items-center gap-2.5 text-xs sm:text-sm relative z-10 ${
+            errorCode === 'NO_DATA_TO_EXPORT'
+              ? 'bg-amber-500/15 border border-amber-500/30 text-amber-200'
+              : 'bg-error-container/20 text-error'
+          }`}
         >
-          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <AlertTriangle
+            className={`w-4 h-4 shrink-0 ${
+              errorCode === 'NO_DATA_TO_EXPORT' ? 'text-amber-400' : ''
+            }`}
+          />
           <span>{errorMessage}</span>
         </div>
       )}
@@ -480,8 +491,14 @@ export function ReportFilterPanel({
 
         <div className="flex items-center justify-end gap-4">
           <div className="hidden md:flex flex-col text-right">
-            <span className="text-[11px] text-on-surface-variant">
-              {scopedCount} {scopedCount === 1 ? 'registro disponible' : 'registros disponibles'}
+            <span
+              className={`text-[11px] ${
+                scopedCount === 0 ? 'text-amber-300 font-medium' : 'text-on-surface-variant'
+              }`}
+            >
+              {scopedCount === 0
+                ? 'Sin registros en la selección actual'
+                : `${scopedCount} ${scopedCount === 1 ? 'registro disponible' : 'registros disponibles'}`}
             </span>
             <span className="text-xs text-primary font-semibold">
               {sheetsSummaryLabel}
