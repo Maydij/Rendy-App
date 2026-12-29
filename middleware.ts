@@ -43,6 +43,8 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
 
   const isDashboardRoute = pathname.startsWith('/dashboard');
   const isAuthPage = pathname === '/login' || pathname === '/registro';
+  const isServerAction =
+    request.method === 'POST' && request.headers.has('next-action');
 
   if (!isDashboardRoute && !isAuthPage) {
     return applySecurityHeaders(NextResponse.next());
@@ -60,6 +62,13 @@ export async function middleware(request: NextRequest): Promise<NextResponse> {
   // Protected routes: require valid Access Token (or transparently refresh via Route Handler)
   if (isDashboardRoute) {
     if (!session) {
+      // Next.js Server Action POSTs expect `text/x-component` or `x-action-redirect`,
+      // never a 307 redirect to `/api/auth/refresh` (which returns HTML and triggers E394).
+      // Passing through lets `requireAuthenticatedSession()` rotate cookies or issue a native action redirect.
+      if (isServerAction) {
+        return applySecurityHeaders(NextResponse.next());
+      }
+
       if (hasRefreshCookie) {
         // Transparent session refresh via Route Handler where Set-Cookie headers are supported
         const refreshUrl = new URL('/api/auth/refresh', request.url);

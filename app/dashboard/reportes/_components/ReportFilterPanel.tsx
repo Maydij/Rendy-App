@@ -22,8 +22,13 @@ import {
   ChevronDown,
   Download,
   Table2,
+  ShieldCheck,
 } from 'lucide-react';
-import type { ReportFilters } from '@/lib/services/excelReportGenerator';
+import {
+  resolveNormalizedReportScope,
+  type ReportExpenseTypeFilter,
+  type ReportFilters,
+} from '@/lib/types/reportes';
 import type { ExportReportResult } from '../actions';
 import { FiscalDisclaimerBanner } from '@/components/dashboard/FiscalDisclaimerBanner';
 
@@ -42,6 +47,8 @@ interface ReportFilterPanelProps {
   employees: OptionItem[];
   currencies: string[];
   totalAvailableExpenses: number;
+  totalGastosOnlyCount?: number;
+  totalReembolsosCount?: number;
   onFormatChange: (fmt: 'XLSX' | 'PDF') => void;
   onFilterChange: <K extends keyof ReportFilters>(
     key: K,
@@ -88,13 +95,39 @@ export function ReportFilterPanel({
   employees,
   currencies,
   totalAvailableExpenses,
+  totalGastosOnlyCount,
+  totalReembolsosCount,
   onFormatChange,
   onFilterChange,
   onResetFilters,
   onGenerateReport,
   userRole = 'ADMIN',
 }: ReportFilterPanelProps) {
-  const isEmployee = userRole === 'EMPLOYEE';
+  const isEmployee = userRole !== 'ADMIN';
+  const normalizedScope = resolveNormalizedReportScope(filters.expenseType);
+  const isReimbursementsOnly = normalizedScope === 'REEMBOLSOS';
+
+  const scopedCount = useMemo(() => {
+    if (normalizedScope === 'REEMBOLSOS') {
+      return typeof totalReembolsosCount === 'number' ? totalReembolsosCount : totalAvailableExpenses;
+    }
+    if (normalizedScope === 'GASTOS') {
+      return typeof totalGastosOnlyCount === 'number' ? totalGastosOnlyCount : totalAvailableExpenses;
+    }
+    return totalAvailableExpenses;
+  }, [normalizedScope, totalReembolsosCount, totalGastosOnlyCount, totalAvailableExpenses]);
+
+  const sheetsSummaryLabel = useMemo(() => {
+    if (normalizedScope === 'REEMBOLSOS') return '1 hoja: Reembolsos';
+    if (normalizedScope === 'GASTOS') return 'Hojas: Resumen + Detalle de Gastos';
+    return 'Hojas: Resumen + Gastos + Reembolsos';
+  }, [normalizedScope]);
+
+  const exportButtonLabel = useMemo(() => {
+    if (normalizedScope === 'REEMBOLSOS') return 'Exportar Reembolsos (.xlsx)';
+    if (normalizedScope === 'GASTOS') return 'Exportar Gastos (.xlsx)';
+    return 'Exportar Todo a Excel (.xlsx)';
+  }, [normalizedScope]);
 
   const activePreset = useMemo<DatePresetKey | null>(() => {
     if (!filters.dateFrom || !filters.dateTo) return null;
@@ -210,16 +243,27 @@ export function ReportFilterPanel({
           <div className="relative">
             <select
               id="filter-project"
-              value={filters.projectId || 'ALL'}
+              disabled={isReimbursementsOnly}
+              value={isReimbursementsOnly ? 'ALL' : (filters.projectId || 'ALL')}
               onChange={(e) => onFilterChange('projectId', e.target.value)}
-              className="w-full h-10 appearance-none px-3 py-2 pr-8 rounded-xl bg-surface-container text-on-surface text-xs font-medium focus:outline-none focus:ring-1 focus:ring-primary/60 transition-all cursor-pointer truncate [color-scheme:dark]"
+              title={
+                isReimbursementsOnly
+                  ? 'Los reembolsos personales no están vinculados a un proyecto'
+                  : undefined
+              }
+              className={`w-full h-10 appearance-none px-3 py-2 pr-8 rounded-xl bg-surface-container text-on-surface text-xs font-medium focus:outline-none focus:ring-1 focus:ring-primary/60 transition-all truncate [color-scheme:dark] ${
+                isReimbursementsOnly ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+              }`}
             >
-              <option value="ALL">Todos los proyectos</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
+              <option value="ALL">
+                {isReimbursementsOnly ? 'No aplica a reembolsos' : 'Todos los proyectos'}
+              </option>
+              {!isReimbursementsOnly &&
+                projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
             </select>
             <ChevronDown className="w-4 h-4 absolute right-2.5 top-1/2 -translate-y-1/2 text-on-surface-variant pointer-events-none" />
           </div>
@@ -230,10 +274,10 @@ export function ReportFilterPanel({
           <div className="flex flex-col gap-1.5 min-w-0">
             <label className="text-[11px] text-on-surface-variant font-semibold uppercase tracking-wider flex items-center gap-1.5 truncate">
               <Users className="w-3.5 h-3.5 text-tertiary shrink-0" />
-              <span className="truncate">Colaborador</span>
+              <span className="truncate">Alcance de Usuario</span>
             </label>
             <div className="h-10 px-3 rounded-xl bg-primary/10 text-primary text-xs font-semibold flex items-center truncate">
-              Mis gastos personales
+              Mis gastos y reembolsos
             </div>
           </div>
         ) : (
@@ -330,42 +374,70 @@ export function ReportFilterPanel({
           })}
         </div>
 
-        {/* Flow Type Segmented Pills */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-[11px] text-on-surface-variant uppercase tracking-wider font-semibold whitespace-nowrap mr-1">
-            Tipo de Flujo:
-          </span>
-          <div className="flex items-center p-1 bg-surface-container rounded-xl gap-1">
-            {(
-              [
-                { id: 'ALL', label: 'Todos' },
-                { id: 'VIATICOS', label: 'Viáticos' },
-                { id: 'REEMBOLSOS', label: 'Reembolsos' },
-              ] as const
-            ).map((t) => {
-              const isSelected = (filters.expenseType || 'ALL') === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => onFilterChange('expenseType', t.id)}
-                  className={`px-3 py-1 rounded-lg text-xs transition-all cursor-pointer ${
-                    isSelected
-                      ? 'bg-primary-container text-on-primary-container font-bold shadow-[0_0_10px_rgba(0,229,153,0.25)]'
-                      : 'text-on-surface-variant font-medium hover:text-on-surface hover:bg-surface-container-high'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              );
-            })}
+        {/* Export Type Discrimination Control + Role Scope */}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span
+              id="export-scope-label"
+              className="text-[11px] text-on-surface-variant uppercase tracking-wider font-semibold whitespace-nowrap mr-1"
+            >
+              ¿Qué exportar?:
+            </span>
+            <div
+              role="radiogroup"
+              aria-labelledby="export-scope-label"
+              className="flex flex-wrap items-center p-1 bg-surface-container rounded-xl gap-1"
+            >
+              {(
+                [
+                  { id: 'ALL', label: 'Todo (Gastos y Reembolsos)' },
+                  { id: 'GASTOS', label: 'Solo Gastos' },
+                  { id: 'REEMBOLSOS', label: 'Solo Reembolsos' },
+                ] as const satisfies readonly { id: ReportExpenseTypeFilter; label: string }[]
+              ).map((t) => {
+                const isSelected = normalizedScope === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    onClick={() => onFilterChange('expenseType', t.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs transition-all cursor-pointer ${
+                      isSelected
+                        ? 'bg-primary-container text-on-primary-container font-bold shadow-[0_0_10px_rgba(0,229,153,0.25)]'
+                        : 'text-on-surface-variant font-medium hover:text-on-surface hover:bg-surface-container-high'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
+
+          <span
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-surface-container text-[11px] text-on-surface-variant font-medium self-start sm:self-auto"
+            title={
+              isEmployee
+                ? 'Tu rol solo permite consultar y exportar tus propios gastos y reembolsos.'
+                : 'Como administrador puedes exportar información de toda tu organización.'
+            }
+          >
+            <ShieldCheck className="w-3.5 h-3.5 text-primary shrink-0" />
+            <span>
+              {isEmployee ? 'Alcance: Solo mis registros' : 'Alcance: Toda la organización'}
+            </span>
+          </span>
         </div>
       </div>
 
       {/* Feedback Alerts */}
       {errorMessage && (
-        <div className="bg-error-container/20 rounded-xl p-3.5 flex items-center gap-2.5 text-error text-xs sm:text-sm relative z-10">
+        <div
+          role="alert"
+          className="bg-error-container/20 rounded-xl p-3.5 flex items-center gap-2.5 text-error text-xs sm:text-sm relative z-10"
+        >
           <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>{errorMessage}</span>
         </div>
@@ -375,8 +447,9 @@ export function ReportFilterPanel({
         <div className="bg-primary-container/15 rounded-xl p-3.5 flex items-center gap-2.5 text-primary text-xs sm:text-sm relative z-10">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>
-            ¡Reporte generado con éxito! Se procesaron{' '}
-            <strong>{lastResult.totalCount}</strong> comprobantes (Total Consolidado:{' '}
+            ¡Reporte generado con éxito! Se exportaron{' '}
+            <strong>{lastResult.totalCount}</strong>{' '}
+            {lastResult.totalCount === 1 ? 'registro' : 'registros'} (Total Consolidado:{' '}
             <strong>
               ${(lastResult.totalUsd || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })} USD
             </strong>
@@ -407,9 +480,11 @@ export function ReportFilterPanel({
 
         <div className="flex items-center justify-end gap-4">
           <div className="hidden md:flex flex-col text-right">
-            <span className="text-[11px] text-on-surface-variant">Base de datos disponible</span>
+            <span className="text-[11px] text-on-surface-variant">
+              {scopedCount} {scopedCount === 1 ? 'registro disponible' : 'registros disponibles'}
+            </span>
             <span className="text-xs text-primary font-semibold">
-              {totalAvailableExpenses} transacciones · 2 hojas contables
+              {sheetsSummaryLabel}
             </span>
           </div>
 
@@ -427,7 +502,7 @@ export function ReportFilterPanel({
             ) : (
               <>
                 <Download className="w-4 h-4" />
-                <span>Generar y Descargar Excel (.xlsx)</span>
+                <span>{exportButtonLabel}</span>
               </>
             )}
           </button>

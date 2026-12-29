@@ -9,13 +9,12 @@ import {
 } from '@/lib/security/session';
 
 /**
- * @name requireAuthenticatedSession
+ * @name resolveAuthenticatedSession
  * @description [Business Logic]: Resolves the active multi-tenant session (`userId`, `empresaId`,
- * `role`) on the server. If the Access Token is valid, returns the verified payload immediately.
- * In Server Actions (POST), will attempt Refresh Token Rotation if expired. In Server Components (GET),
- * safely redirects to /login if unauthenticated without crashing on read-only cookie stores.
+ * `role`) on the server without triggering a navigation redirect, returning `null` if unauthenticated.
+ * Used directly by Route Handlers returning JSON errors and internally by `requireAuthenticatedSession`.
  */
-export async function requireAuthenticatedSession(): Promise<AuthenticatedSessionPayload> {
+export async function resolveAuthenticatedSession(): Promise<AuthenticatedSessionPayload | null> {
   const cookieStore = await cookies();
   const accessToken = cookieStore.get(ACCESS_COOKIE_NAME)?.value;
 
@@ -35,7 +34,20 @@ export async function requireAuthenticatedSession(): Promise<AuthenticatedSessio
     }
   }
 
-  redirect('/login');
+  return null;
+}
+
+/**
+ * @name requireAuthenticatedSession
+ * @description [Business Logic]: Resolves the active multi-tenant session (`userId`, `empresaId`,
+ * `role`) on the server and redirects to `/login` if no valid session exists.
+ */
+export async function requireAuthenticatedSession(): Promise<AuthenticatedSessionPayload> {
+  const session = await resolveAuthenticatedSession();
+  if (!session) {
+    redirect('/login');
+  }
+  return session;
 }
 
 /**

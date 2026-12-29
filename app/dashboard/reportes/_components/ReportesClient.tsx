@@ -21,7 +21,7 @@ import { useReportGenerator } from '../_hooks/useReportGenerator';
 import { ReportFilterPanel } from './ReportFilterPanel';
 import { ReportHistoryTable } from './ReportHistoryTable';
 import type { ReportHistoryItem } from '../actions';
-import type { ReportFilters } from '@/lib/services/excelReportGenerator';
+import type { ReportFilters } from '@/lib/types/reportes';
 
 interface OptionItem {
   id: string;
@@ -34,6 +34,8 @@ interface ReportesClientProps {
   currencies: string[];
   initialHistory: ReportHistoryItem[];
   totalExpensesInDb: number;
+  totalGastosOnlyCount?: number;
+  totalReembolsosCount?: number;
   totalUsdInDb: number;
   totalVesInDb: number;
   userRole?: 'ADMIN' | 'EMPLOYEE';
@@ -45,6 +47,8 @@ export function ReportesClient({
   currencies,
   initialHistory,
   totalExpensesInDb,
+  totalGastosOnlyCount,
+  totalReembolsosCount,
   totalUsdInDb,
   totalVesInDb,
   userRole = 'ADMIN',
@@ -200,7 +204,9 @@ export function ReportesClient({
             <div className="flex items-center gap-1.5 mt-1">
               <CheckCircle2 className="w-3.5 h-3.5 text-primary shrink-0" />
               <span className="text-[11px] text-primary font-medium truncate">
-                100% indexado para exportación
+                {typeof totalGastosOnlyCount === 'number' && typeof totalReembolsosCount === 'number'
+                  ? `${totalGastosOnlyCount} gastos · ${totalReembolsosCount} reembolsos`
+                  : '100% indexado para exportación'}
               </span>
             </div>
           </div>
@@ -285,6 +291,8 @@ export function ReportesClient({
         employees={employees}
         currencies={currencies}
         totalAvailableExpenses={totalExpensesInDb}
+        totalGastosOnlyCount={totalGastosOnlyCount}
+        totalReembolsosCount={totalReembolsosCount}
         onFormatChange={setFormat}
         onFilterChange={updateFilter}
         onResetFilters={resetFilters}

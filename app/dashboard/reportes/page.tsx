@@ -20,11 +20,11 @@ export const metadata = {
 
 export default async function ReportesPage() {
   const session = await requireAuthenticatedSession();
-  const isEmployee = session.role === 'EMPLOYEE';
+  const isEmployee = session.role !== 'ADMIN';
 
   let expensesQuery = supabaseServer
     .from('gastos')
-    .select('monto, moneda, monto_usd, monto_ves, tasa_cambio')
+    .select('monto, moneda, monto_usd, monto_ves, tasa_cambio, es_reembolso')
     .eq('empresa_id', session.empresaId);
 
   if (isEmployee) {
@@ -40,6 +40,8 @@ export default async function ReportesPage() {
 
   const rawExpenses = expensesStats.data || [];
   const totalExpensesInDb = rawExpenses.length;
+  const totalReembolsosCount = rawExpenses.filter((g) => Boolean(g.es_reembolso)).length;
+  const totalGastosOnlyCount = totalExpensesInDb - totalReembolsosCount;
 
   let totalUsdInDb = 0;
   let totalVesInDb = 0;
@@ -73,9 +75,11 @@ export default async function ReportesPage() {
       currencies={filterOptions.currencies}
       initialHistory={history}
       totalExpensesInDb={totalExpensesInDb}
+      totalGastosOnlyCount={totalGastosOnlyCount}
+      totalReembolsosCount={totalReembolsosCount}
       totalUsdInDb={Number(totalUsdInDb.toFixed(2))}
       totalVesInDb={Number(totalVesInDb.toFixed(2))}
-      userRole={session.role}
+      userRole={isEmployee ? 'EMPLOYEE' : 'ADMIN'}
     />
   );
 }
