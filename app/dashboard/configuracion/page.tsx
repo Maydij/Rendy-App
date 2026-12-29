@@ -2,7 +2,13 @@ import { supabaseServer } from '@/lib/supabase-server';
 import { requireAuthenticatedSession } from '@/lib/auth/session-context';
 import ConfiguracionClient from './configuracion-client';
 import { obtenerCategoriasEmpresa } from './actions';
-import type { Metodo, Proyecto, ProyectoParticipant, Usuario } from './_components/types';
+import {
+  type ConfigTabId,
+  type Metodo,
+  type Proyecto,
+  type ProyectoParticipant,
+  type Usuario,
+} from './_components/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -297,9 +303,33 @@ async function loadEmployeeConfigData(empresaId: string, userId: string) {
  * @description [Business Logic]: Role-scoped Server Component loader for the Organization
  * Settings portal, guaranteeing tenant isolation and strict ADMIN vs EMPLOYEE data projection.
  */
-export default async function ConfiguracionPage() {
+const ALLOWED_CONFIG_TABS: readonly ConfigTabId[] = [
+  'usuarios',
+  'categorias',
+  'proyectos',
+  'metodos',
+  'suscripcion',
+  'fiscal',
+];
+
+function resolveInitialConfigTab(rawTab?: string): ConfigTabId {
+  if (rawTab && (ALLOWED_CONFIG_TABS as readonly string[]).includes(rawTab)) {
+    return rawTab as ConfigTabId;
+  }
+  return 'usuarios';
+}
+
+export default async function ConfiguracionPage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ tab?: string }>;
+}) {
   const session = await requireAuthenticatedSession();
   const isAdmin = session.role === 'ADMIN';
+  const resolvedSearchParams = searchParams ? await searchParams : undefined;
+  const initialTab = isAdmin
+    ? resolveInitialConfigTab(resolvedSearchParams?.tab)
+    : 'usuarios';
 
   const data = isAdmin
     ? await loadAdminConfigData(session.empresaId)
@@ -314,6 +344,7 @@ export default async function ConfiguracionPage() {
       isAdmin={isAdmin}
       currentUserId={session.userId}
       currentUserName={currentUserName}
+      initialTab={initialTab}
     />
   );
 }
