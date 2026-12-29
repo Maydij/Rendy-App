@@ -56,7 +56,9 @@ async function loadAdminConfigData(empresaId: string) {
     supabaseServer.from('usuarios').select('*').eq('empresa_id', empresaId).order('creado_en'),
     supabaseServer
       .from('proyectos')
-      .select('id, nombre, activo, creado_en, pais, ciudad, monedas')
+      .select(
+        'id, nombre, activo, creado_en, pais, ciudad, monedas, presupuesto, moneda_presupuesto'
+      )
       .eq('empresa_id', empresaId)
       .order('creado_en'),
     supabaseServer
@@ -90,16 +92,28 @@ async function loadAdminConfigData(empresaId: string) {
     pais?: string | null;
     ciudad?: string | null;
     monedas?: string[] | null;
+    presupuesto?: number | string | null;
+    moneda_presupuesto?: string | null;
   }> = proyectosPrimaryRes.data ?? [];
 
-  // Fallback for environments where migration 019 has not been applied yet
+  // Fallback for environments where migration 022 or 019 has not been applied yet
   if (proyectosPrimaryRes.error) {
-    const { data: legacyProjects } = await supabaseServer
+    const { data: projectsWithoutBudget, error: noBudgetErr } = await supabaseServer
       .from('proyectos')
-      .select('id, nombre, activo, creado_en')
+      .select('id, nombre, activo, creado_en, pais, ciudad, monedas')
       .eq('empresa_id', empresaId)
       .order('creado_en');
-    proyectosRows = legacyProjects ?? [];
+
+    if (!noBudgetErr && projectsWithoutBudget) {
+      proyectosRows = projectsWithoutBudget;
+    } else {
+      const { data: legacyProjects } = await supabaseServer
+        .from('proyectos')
+        .select('id, nombre, activo, creado_en')
+        .eq('empresa_id', empresaId)
+        .order('creado_en');
+      proyectosRows = legacyProjects ?? [];
+    }
   }
 
   let metodosRows: Array<{
@@ -148,6 +162,8 @@ async function loadAdminConfigData(empresaId: string) {
     ciudad: proj.ciudad ?? null,
     monedas:
       Array.isArray(proj.monedas) && proj.monedas.length > 0 ? proj.monedas : ['USD'],
+    presupuesto: proj.presupuesto != null ? Number(proj.presupuesto) : null,
+    moneda_presupuesto: proj.moneda_presupuesto ?? null,
     participantes: participantsByProject.get(proj.id) ?? [],
   }));
 

@@ -14,11 +14,13 @@ import {
   Loader2,
   MapPin,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useEscapeClose } from '@/lib/hooks/use-escape-close';
 import {
   formatPhoneDisplay,
+  formatProjectBudget,
   formatProjectCurrencies,
   PROJECT_COUNTRY_SUGGESTIONS,
   PROJECT_SUPPORTED_CURRENCIES,
@@ -38,6 +40,8 @@ export interface CreateProjectFormPayload {
   ciudad: string;
   monedas: ProjectCurrencyCode[];
   usuarioIds: string[];
+  presupuesto: number | null;
+  monedaPresupuesto: ProjectCurrencyCode | null;
 }
 
 /**
@@ -64,6 +68,9 @@ export function ModalNuevoProyecto({
   const [customPais, setCustomPais] = useState('');
   const [ciudad, setCiudad] = useState('');
   const [monedas, setMonedas] = useState<ProjectCurrencyCode[]>(['USD']);
+  const [presupuestoInput, setPresupuestoInput] = useState('');
+  const [monedaPresupuesto, setMonedaPresupuesto] =
+    useState<ProjectCurrencyCode>('USD');
   const [usuarioIds, setUsuarioIds] = useState<string[]>([]);
   const [validationError, setValidationError] = useState<string | null>(null);
 
@@ -72,12 +79,22 @@ export function ModalNuevoProyecto({
     [usuarios]
   );
 
+  // Keep budget currency aligned with project currencies when user toggles them
+  useEffect(() => {
+    if (monedas.length === 0) return;
+    if (!monedas.includes(monedaPresupuesto)) {
+      setMonedaPresupuesto(monedas.includes('USD') ? 'USD' : monedas[0]);
+    }
+  }, [monedas, monedaPresupuesto]);
+
   const resetForm = () => {
     setNombre('');
     setPaisSelection('');
     setCustomPais('');
     setCiudad('');
     setMonedas(['USD']);
+    setPresupuestoInput('');
+    setMonedaPresupuesto('USD');
     setUsuarioIds([]);
     setValidationError(null);
   };
@@ -122,12 +139,29 @@ export function ModalNuevoProyecto({
       return;
     }
 
+    const trimmedBudget = presupuestoInput.trim();
+    let parsedBudget: number | null = null;
+    if (trimmedBudget !== '') {
+      const numeric = Number(trimmedBudget);
+      if (!Number.isFinite(numeric) || numeric <= 0) {
+        setValidationError('El presupuesto debe ser un monto numérico mayor a 0.');
+        return;
+      }
+      if (numeric > 999999999999.99) {
+        setValidationError('El presupuesto excede el límite máximo permitido.');
+        return;
+      }
+      parsedBudget = Number(numeric.toFixed(2));
+    }
+
     const ok = await onSubmit({
       nombre: nombre.trim(),
       pais: resolvedPais,
       ciudad: ciudad.trim(),
       monedas,
       usuarioIds,
+      presupuesto: parsedBudget,
+      monedaPresupuesto: parsedBudget !== null ? monedaPresupuesto : null,
     });
 
     if (ok) {
@@ -303,6 +337,55 @@ export function ModalNuevoProyecto({
             renderSummary={(selected) => formatProjectCurrencies(selected)}
             helperText={monedas.length > 0 ? formatProjectCurrencies(monedas) : 'Requerido'}
           />
+
+          {/* Presupuesto Opcional del Proyecto */}
+          <div className="p-3.5 rounded-xl bg-surface-container/60 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="proyecto-modal-presupuesto"
+                className="flex items-center gap-1.5 text-xs font-semibold text-on-surface"
+              >
+                <Wallet className="w-3.5 h-3.5 text-primary" />
+                <span>Presupuesto del proyecto</span>
+              </label>
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-surface-container-highest text-on-surface-variant">
+                Opcional · Sin límite por defecto
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                id="proyecto-modal-presupuesto"
+                type="number"
+                step="0.01"
+                min="0.01"
+                inputMode="decimal"
+                placeholder="Sin límite (dejar vacío si no aplica)"
+                value={presupuestoInput}
+                onChange={(e) => setPresupuestoInput(e.target.value)}
+                className="flex-1 min-w-0 px-3.5 py-2 rounded-xl bg-surface-container-lowest border border-surface-container-highest/30 text-xs sm:text-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-1 focus:ring-primary font-mono"
+              />
+              <select
+                id="proyecto-modal-presupuesto-moneda"
+                aria-label="Moneda del presupuesto"
+                disabled={monedas.length <= 1 || presupuestoInput.trim() === ''}
+                value={monedaPresupuesto}
+                onChange={(e) =>
+                  setMonedaPresupuesto(e.target.value as ProjectCurrencyCode)
+                }
+                className="w-24 px-2.5 py-2 rounded-xl bg-surface-container-lowest border border-surface-container-highest/30 text-xs font-bold text-on-surface [color-scheme:dark] focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-60 cursor-pointer disabled:cursor-not-allowed shrink-0"
+              >
+                {(monedas.length > 0 ? monedas : ['USD']).map((cur) => (
+                  <option key={cur} value={cur}>
+                    {cur}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <p className="text-[11px] text-on-surface-variant">
+              Si lo dejas vacío, el proyecto operará sin tope presupuestario.
+            </p>
+          </div>
 
           {/* Usuarios Participantes */}
           <div>
@@ -504,6 +587,238 @@ export function ModalGestionarUsuariosProyecto({
                 <span>Guardar Cambios</span>
               )}
             </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * @name ModalPresupuestoProyecto
+ * @description [Business Logic]: Compact Stitch modal enabling company ADMINs to assign,
+ * edit, or clear (unlimited) the optional budget on an existing project.
+ */
+export function ModalPresupuestoProyecto({
+  proyecto,
+  isSubmitting,
+  onClose,
+  onSubmit,
+}: {
+  proyecto: Proyecto | null;
+  isSubmitting: boolean;
+  onClose: () => void;
+  onSubmit: (
+    proyectoId: string,
+    presupuesto: number | null,
+    monedaPresupuesto: ProjectCurrencyCode | null
+  ) => Promise<boolean>;
+}) {
+  const [amountInput, setAmountInput] = useState('');
+  const [currency, setCurrency] = useState<ProjectCurrencyCode>('USD');
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  const availableCurrencies = useMemo<ProjectCurrencyCode[]>(() => {
+    const raw = (proyecto?.monedas ?? []).filter((c): c is ProjectCurrencyCode =>
+      (PROJECT_SUPPORTED_CURRENCIES as readonly string[]).includes(c)
+    );
+    return raw.length > 0 ? raw : ['USD'];
+  }, [proyecto?.monedas]);
+
+  useEffect(() => {
+    if (!proyecto) return;
+    setAmountInput(
+      proyecto.presupuesto != null && proyecto.presupuesto > 0
+        ? String(proyecto.presupuesto)
+        : ''
+    );
+    const preferred = proyecto.moneda_presupuesto as ProjectCurrencyCode | undefined;
+    if (preferred && availableCurrencies.includes(preferred)) {
+      setCurrency(preferred);
+    } else {
+      setCurrency(
+        availableCurrencies.includes('USD') ? 'USD' : availableCurrencies[0]
+      );
+    }
+    setValidationError(null);
+  }, [proyecto, availableCurrencies]);
+
+  const handleClose = () => {
+    if (isSubmitting) return;
+    setValidationError(null);
+    onClose();
+  };
+
+  useEscapeClose(handleClose, proyecto !== null);
+
+  if (!proyecto) return null;
+
+  const locationLabel = [proyecto.ciudad, proyecto.pais].filter(Boolean).join(', ');
+  const currentBudgetText = formatProjectBudget(
+    proyecto.presupuesto,
+    proyecto.moneda_presupuesto || availableCurrencies[0]
+  );
+
+  const handleSave = async (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setValidationError(null);
+
+    const trimmed = amountInput.trim();
+    if (trimmed === '') {
+      const ok = await onSubmit(proyecto.id, null, null);
+      if (ok) onClose();
+      return;
+    }
+
+    const numeric = Number(trimmed);
+    if (!Number.isFinite(numeric) || numeric <= 0) {
+      setValidationError('Ingresa un monto numérico mayor a 0 o deja vacío para sin límite.');
+      return;
+    }
+    if (numeric > 999999999999.99) {
+      setValidationError('El presupuesto excede el límite máximo permitido.');
+      return;
+    }
+
+    const ok = await onSubmit(proyecto.id, Number(numeric.toFixed(2)), currency);
+    if (ok) onClose();
+  };
+
+  const handleClearLimit = async () => {
+    setValidationError(null);
+    const ok = await onSubmit(proyecto.id, null, null);
+    if (ok) onClose();
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-presupuesto-proyecto-title"
+      className="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-center justify-center z-50 p-4 overflow-y-auto"
+      onClick={handleClose}
+    >
+      <div
+        className="w-full max-w-md bg-[#11171a] border border-surface-container-highest/30 rounded-2xl shadow-2xl overflow-hidden my-8"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-5 py-4 border-b border-surface-container-highest/25 flex items-center justify-between bg-surface-container-low/80">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-primary/15 text-primary flex items-center justify-center shrink-0">
+              <Wallet className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h2
+                id="modal-presupuesto-proyecto-title"
+                className="text-sm sm:text-base font-bold text-on-surface truncate"
+              >
+                Presupuesto · {proyecto.nombre}
+              </h2>
+              <p className="text-[11px] text-on-surface-variant truncate">
+                {locationLabel ? `${locationLabel} · ` : ''}
+                Actual: {currentBudgetText}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={handleClose}
+            aria-label="Cerrar modal"
+            className="p-1.5 rounded-lg text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSave} className="p-5 flex flex-col gap-4">
+          {validationError && (
+            <div
+              role="alert"
+              className="p-3 rounded-xl bg-error-container/20 text-error text-xs font-medium flex items-center gap-2"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{validationError}</span>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-2">
+            <label
+              htmlFor="proyecto-budget-amount"
+              className="text-xs font-semibold text-on-surface"
+            >
+              Monto del presupuesto (Opcional)
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id="proyecto-budget-amount"
+                type="number"
+                step="0.01"
+                min="0.01"
+                inputMode="decimal"
+                placeholder="Ej. 5000.00 (vacío = sin límite)"
+                value={amountInput}
+                onChange={(e) => setAmountInput(e.target.value)}
+                className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-surface-container-lowest border border-surface-container-highest/30 text-xs sm:text-sm text-on-surface placeholder:text-outline focus:outline-none focus:ring-1 focus:ring-primary font-mono"
+              />
+              <select
+                id="proyecto-budget-currency"
+                aria-label="Moneda del presupuesto"
+                disabled={availableCurrencies.length <= 1}
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value as ProjectCurrencyCode)}
+                className="w-24 px-2.5 py-2.5 rounded-xl bg-surface-container-lowest border border-surface-container-highest/30 text-xs font-bold text-on-surface [color-scheme:dark] focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-60 cursor-pointer disabled:cursor-not-allowed shrink-0"
+              >
+                {availableCurrencies.map((cur) => (
+                  <option key={cur} value={cur}>
+                    {cur}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <p className="text-[11px] text-on-surface-variant">
+              Deja el monto vacío si deseas que el proyecto opere sin límite presupuestario.
+            </p>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 pt-3 border-t border-surface-container-highest/20 flex-wrap">
+            {proyecto.presupuesto != null && proyecto.presupuesto > 0 ? (
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleClearLimit}
+                className="px-3 py-2 rounded-xl bg-surface-container text-[11px] font-semibold text-on-surface-variant hover:text-error hover:bg-error-container/15 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Dejar sin límite
+              </button>
+            ) : (
+              <span />
+            )}
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleClose}
+                className="px-4 py-2 rounded-xl bg-surface-container text-xs font-semibold text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="px-5 py-2.5 rounded-full bg-primary-container hover:bg-primary-fixed text-on-primary-container text-xs font-bold inline-flex items-center gap-1.5 shadow-[0_0_18px_rgba(0,229,153,0.25)] transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Guardando…</span>
+                  </>
+                ) : (
+                  <span>Guardar Presupuesto</span>
+                )}
+              </button>
+            </div>
           </div>
         </form>
       </div>
