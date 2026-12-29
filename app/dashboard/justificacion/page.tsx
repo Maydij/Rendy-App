@@ -49,8 +49,8 @@ async function getJustificacionData(
     .or('solicitud_id.not.is.null,viatico_id.not.is.null')
     .order('creado_en', { ascending: false });
 
-  // Role isolation: Employees only see their own assigned travel allowances
-  if (role === 'EMPLOYEE') {
+  // Role isolation: Non-admin collaborators only see their own assigned travel allowances
+  if (role !== 'ADMIN') {
     solQuery = solQuery.eq('usuario_id', userId);
     gastosQuery = gastosQuery.eq('usuario_id', userId);
   }

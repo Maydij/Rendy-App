@@ -8,7 +8,7 @@
  */
 
 import React from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import {
   formatMoney,
   getCurrencyPrefix,
@@ -19,6 +19,7 @@ import {
 interface JustificacionKpiGridProps {
   totalItems: number;
   completadosCount: number;
+  sobregiradosCount: number;
   enProgresoCount: number;
   sinComprobantesCount: number;
   totalOtorgado: number;
@@ -32,6 +33,7 @@ interface JustificacionKpiGridProps {
 export function JustificacionKpiGrid({
   totalItems,
   completadosCount,
+  sobregiradosCount,
   enProgresoCount,
   sinComprobantesCount,
   totalOtorgado,
@@ -63,10 +65,17 @@ export function JustificacionKpiGrid({
           <span className="text-[11px] uppercase tracking-wider text-on-surface-variant font-semibold truncate">
             Viáticos en Rendición
           </span>
-          <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary text-[11px] font-semibold flex items-center gap-1.5 shrink-0">
-            <span className="w-1.5 h-1.5 rounded-full bg-primary" />
-            En seguimiento
-          </span>
+          {sobregiradosCount > 0 ? (
+            <span className="px-2 py-0.5 rounded-full bg-error/15 text-error text-[11px] font-bold flex items-center gap-1 shrink-0">
+              <AlertTriangle className="w-3 h-3" />
+              {sobregiradosCount} sobregiro{sobregiradosCount === 1 ? '' : 's'}
+            </span>
+          ) : (
+            <span className="px-2 py-0.5 rounded-full bg-primary/10 text-primary text-[11px] font-semibold flex items-center gap-1.5 shrink-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-primary" />
+              En seguimiento
+            </span>
+          )}
         </div>
 
         <div className="flex items-baseline gap-2 mb-2 min-w-0">
