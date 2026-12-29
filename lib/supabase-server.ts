@@ -28,6 +28,8 @@ export type Database = {
     pais: string | null;
     ciudad: string | null;
     monedas: string[];
+    presupuesto: number | null;
+    moneda_presupuesto: string | null;
     activo: boolean;
     creado_en: string;
     updated_at: string;

@@ -27,12 +27,15 @@ import {
   Coins,
   Users,
   UserPlus,
+  Wallet,
+  Pencil,
 } from 'lucide-react';
 import type { CategoriaGasto } from '@/lib/types/categoria';
 import { RolBadge } from './RolBadge';
 import { resolvePaymentMethodVisual } from './PaymentMethodIcon';
 import {
   formatPhoneDisplay,
+  formatProjectBudget,
   formatProjectCurrencies,
   getCompanyMonogram,
   type Empresa,
@@ -49,6 +52,7 @@ export function ProyectosTabSection({
   isPending,
   onOpenNewProjectModal,
   onManageProjectUsers,
+  onManageProjectBudget,
   onToggleProyecto,
   onEliminarProyecto,
 }: {
@@ -56,6 +60,7 @@ export function ProyectosTabSection({
   isPending: boolean;
   onOpenNewProjectModal: () => void;
   onManageProjectUsers: (proyecto: Proyecto) => void;
+  onManageProjectBudget: (proyecto: Proyecto) => void;
   onToggleProyecto: (id: string, nextActive: boolean) => void;
   onEliminarProyecto: (id: string) => void;
 }) {
@@ -157,7 +162,7 @@ export function ProyectosTabSection({
                   </div>
                 </div>
 
-                {/* Middle metadata: location & formatted currency */}
+                {/* Middle metadata: location, currency & optional budget */}
                 <div className="flex flex-col gap-2 text-xs">
                   <div className="flex items-center gap-2 text-on-surface-variant min-w-0">
                     <MapPin className="w-3.5 h-3.5 text-primary/80 shrink-0" />
@@ -172,6 +177,48 @@ export function ProyectosTabSection({
                       {currencyLabel}
                     </span>
                   </div>
+
+                  {p.presupuesto != null && p.presupuesto > 0 ? (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-primary/10 mt-0.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Wallet className="w-3.5 h-3.5 text-primary shrink-0" />
+                        <span className="text-xs font-bold text-primary truncate font-mono">
+                          {formatProjectBudget(
+                            p.presupuesto,
+                            p.moneda_presupuesto || p.monedas?.[0]
+                          )}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isPending}
+                        onClick={() => onManageProjectBudget(p)}
+                        title="Editar o quitar presupuesto del proyecto"
+                        className="px-2 py-1 rounded-md bg-surface-container-lowest/80 hover:bg-surface-container-highest text-[10px] font-semibold text-on-surface-variant hover:text-on-surface inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                      >
+                        <Pencil className="w-2.5 h-2.5" />
+                        <span>Editar</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-surface-container-lowest/75 mt-0.5">
+                      <div className="flex items-center gap-1.5 min-w-0 text-on-surface-variant">
+                        <Wallet className="w-3.5 h-3.5 text-outline shrink-0" />
+                        <span className="text-[11px] font-medium truncate">
+                          Sin presupuesto · Sin límite
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isPending}
+                        onClick={() => onManageProjectBudget(p)}
+                        className="px-2.5 py-1 rounded-md bg-primary/15 hover:bg-primary/25 text-[11px] font-bold text-primary inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>Agregar presupuesto</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Bottom participants bar & manage users action */}

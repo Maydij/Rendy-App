@@ -39,6 +39,21 @@ const isPendingProjectMigrationError = (
   err: { code?: string | null; message?: string | null } | null
 ) => isPendingSchemaMigrationError(err, 'proyecto_usuarios');
 
+function isPendingBudgetMigrationError(
+  err: { code?: string | null; message?: string | null } | null
+): boolean {
+  if (!err) return false;
+  const code = err.code ?? '';
+  const msg = err.message ?? '';
+  return (
+    code === 'PGRST204' ||
+    code === '42703' ||
+    msg.includes('presupuesto') ||
+    msg.includes('moneda_presupuesto') ||
+    msg.includes('schema cache')
+  );
+}
+
 const isPendingPaymentMethodMigrationError = (
   err: { code?: string | null; message?: string | null } | null
 ) => isPendingSchemaMigrationError(err, 'metodo_pago_usuarios');
@@ -69,6 +84,27 @@ const CreateProjectSchema = z
       .array(z.string().uuid('Identificador de colaborador inválido.'))
       .optional()
       .default([]),
+    presupuesto: z
+      .number({ message: 'El presupuesto debe ser un monto numérico válido.' })
+      .finite('El presupuesto debe ser un monto numérico válido.')
+      .positive('El presupuesto debe ser mayor a 0.')
+      .max(999999999999.99, 'El presupuesto excede el límite permitido.')
+      .nullable()
+      .optional(),
+    monedaPresupuesto: z.enum(ALLOWED_PROJECT_CURRENCIES).nullable().optional(),
+  })
+  .strict();
+
+const UpdateProjectBudgetSchema = z
+  .object({
+    proyectoId: z.string().uuid('Identificador de proyecto inválido.'),
+    presupuesto: z
+      .number({ message: 'El presupuesto debe ser un monto numérico válido.' })
+      .finite('El presupuesto debe ser un monto numérico válido.')
+      .positive('El presupuesto debe ser mayor a 0.')
+      .max(999999999999.99, 'El presupuesto excede el límite permitido.')
+      .nullable(),
+    monedaPresupuesto: z.enum(ALLOWED_PROJECT_CURRENCIES).nullable().optional(),
   })
   .strict();
 
@@ -157,10 +193,35 @@ async function resolveActiveTenantUsers(
   };
 }
 
+function resolveProjectBudgetCurrency(
+  requested: (typeof ALLOWED_PROJECT_CURRENCIES)[number] | null | undefined,
+  projectMonedas: string[]
+): { ok: true; currency: string } | { ok: false; error: string } {
+  const validMonedas =
+    projectMonedas.length > 0 ? projectMonedas : ['USD'];
+
+  if (requested) {
+    if (!validMonedas.includes(requested)) {
+      return {
+        ok: false,
+        error:
+          'La moneda del presupuesto debe coincidir con una de las monedas del proyecto.',
+      };
+    }
+    return { ok: true, currency: requested };
+  }
+
+  return {
+    ok: true,
+    currency: validMonedas.includes('USD') ? 'USD' : validMonedas[0],
+  };
+}
+
 /**
  * @name crearProyecto
  * @description [Business Logic]: Creates a new corporate project/cost center with
- * execution location, multi-currency configuration, and tenant-validated participant assignments.
+ * execution location, multi-currency configuration, optional budget limit (null = unlimited),
+ * and tenant-validated participant assignments.
  */
 export async function crearProyecto(rawInput: {
   nombre: string;
@@ -168,6 +229,8 @@ export async function crearProyecto(rawInput: {
   ciudad?: string;
   monedas: string[];
   usuarioIds?: string[];
+  presupuesto?: number | null;
+  monedaPresupuesto?: string | null;
 }) {
   const session = await requireAdminSession();
   const parsed = CreateProjectSchema.safeParse(rawInput);
@@ -178,6 +241,23 @@ export async function crearProyecto(rawInput: {
   }
 
   const uniqueMonedas = Array.from(new Set(parsed.data.monedas));
+  const resolvedBudget =
+    parsed.data.presupuesto != null
+      ? Number(parsed.data.presupuesto.toFixed(2))
+      : null;
+
+  let resolvedBudgetCurrency: string | null = null;
+  if (resolvedBudget !== null) {
+    const currencyCheck = resolveProjectBudgetCurrency(
+      parsed.data.monedaPresupuesto,
+      uniqueMonedas
+    );
+    if (!currencyCheck.ok) {
+      return { data: null, error: currencyCheck.error };
+    }
+    resolvedBudgetCurrency = currencyCheck.currency;
+  }
+
   const userCheck = await resolveActiveTenantUsers(
     session.empresaId,
     parsed.data.usuarioIds
@@ -187,7 +267,7 @@ export async function crearProyecto(rawInput: {
     return { data: null, error: userCheck.error };
   }
 
-  const { data: createdProject, error: createError } = await supabaseServer
+  const primaryInsert = await supabaseServer
     .from('proyectos')
     .insert({
       empresa_id: session.empresaId,
@@ -195,10 +275,68 @@ export async function crearProyecto(rawInput: {
       pais: parsed.data.pais || null,
       ciudad: parsed.data.ciudad || null,
       monedas: uniqueMonedas,
+      presupuesto: resolvedBudget,
+      moneda_presupuesto: resolvedBudgetCurrency,
       activo: true,
     })
-    .select('id, nombre, activo, creado_en, pais, ciudad, monedas')
+    .select(
+      'id, nombre, activo, creado_en, pais, ciudad, monedas, presupuesto, moneda_presupuesto'
+    )
     .single();
+
+  let createdProject: {
+    id: string;
+    nombre: string;
+    activo: boolean;
+    creado_en: string;
+    pais: string | null;
+    ciudad: string | null;
+    monedas: string[];
+    presupuesto: number | null;
+    moneda_presupuesto: string | null;
+  } | null = primaryInsert.data
+    ? {
+        ...primaryInsert.data,
+        presupuesto:
+          primaryInsert.data.presupuesto != null
+            ? Number(primaryInsert.data.presupuesto)
+            : null,
+      }
+    : null;
+  let createError = primaryInsert.error;
+
+  // Fallback ONLY if budget is null (unlimited) and migration 022 is pending
+  if (createError && isPendingBudgetMigrationError(createError)) {
+    if (resolvedBudget !== null) {
+      return {
+        data: null,
+        error:
+          'Falta ejecutar la migración SQL 022_proyectos_presupuesto_opcional.sql en Supabase (columnas presupuesto y moneda_presupuesto).',
+      };
+    }
+
+    const legacyInsert = await supabaseServer
+      .from('proyectos')
+      .insert({
+        empresa_id: session.empresaId,
+        nombre: parsed.data.nombre,
+        pais: parsed.data.pais || null,
+        ciudad: parsed.data.ciudad || null,
+        monedas: uniqueMonedas,
+        activo: true,
+      })
+      .select('id, nombre, activo, creado_en, pais, ciudad, monedas')
+      .single();
+
+    createError = legacyInsert.error;
+    createdProject = legacyInsert.data
+      ? {
+          ...legacyInsert.data,
+          presupuesto: null,
+          moneda_presupuesto: null,
+        }
+      : null;
+  }
 
   if (createError || !createdProject) {
     if (isPendingProjectMigrationError(createError)) {
@@ -255,6 +393,107 @@ export async function crearProyecto(rawInput: {
     data: {
       ...createdProject,
       participantes: userCheck.participants,
+    },
+    error: null,
+  };
+}
+
+/**
+ * @name actualizarPresupuestoProyecto
+ * @description [Business Logic]: Sets, updates, or clears (null = unlimited) the optional
+ * project budget exclusively by an authenticated ADMIN within the project's empresa_id.
+ */
+export async function actualizarPresupuestoProyecto(rawInput: {
+  proyectoId: string;
+  presupuesto: number | null;
+  monedaPresupuesto?: string | null;
+}) {
+  const session = await requireAdminSession();
+  const parsed = UpdateProjectBudgetSchema.safeParse(rawInput);
+
+  if (!parsed.success) {
+    const firstIssue =
+      parsed.error.issues[0]?.message || 'Datos de presupuesto inválidos.';
+    return { data: null, error: firstIssue };
+  }
+
+  const { proyectoId, presupuesto, monedaPresupuesto } = parsed.data;
+
+  const projectLookup = await supabaseServer
+    .from('proyectos')
+    .select('id, monedas')
+    .eq('id', proyectoId)
+    .eq('empresa_id', session.empresaId)
+    .maybeSingle();
+
+  let projectOwned: { id: string; monedas?: string[] | null } | null =
+    projectLookup.data;
+
+  if (projectLookup.error) {
+    const fallbackLookup = await supabaseServer
+      .from('proyectos')
+      .select('id')
+      .eq('id', proyectoId)
+      .eq('empresa_id', session.empresaId)
+      .maybeSingle();
+    projectOwned = fallbackLookup.data;
+  }
+
+  if (!projectOwned) {
+    return { data: null, error: 'Proyecto no encontrado en tu organización.' };
+  }
+
+  const resolvedBudget =
+    presupuesto != null ? Number(presupuesto.toFixed(2)) : null;
+
+  let resolvedCurrency: string | null = null;
+  if (resolvedBudget !== null) {
+    const projectMonedas =
+      Array.isArray(projectOwned.monedas) && projectOwned.monedas.length > 0
+        ? projectOwned.monedas
+        : ['USD'];
+    const currencyCheck = resolveProjectBudgetCurrency(
+      monedaPresupuesto,
+      projectMonedas
+    );
+    if (!currencyCheck.ok) {
+      return { data: null, error: currencyCheck.error };
+    }
+    resolvedCurrency = currencyCheck.currency;
+  }
+
+  const { data: updated, error: updateErr } = await supabaseServer
+    .from('proyectos')
+    .update({
+      presupuesto: resolvedBudget,
+      moneda_presupuesto: resolvedCurrency,
+    })
+    .eq('id', proyectoId)
+    .eq('empresa_id', session.empresaId)
+    .select('id, presupuesto, moneda_presupuesto')
+    .single();
+
+  if (updateErr || !updated) {
+    if (isPendingBudgetMigrationError(updateErr)) {
+      return {
+        data: null,
+        error:
+          'Falta ejecutar la migración SQL 022_proyectos_presupuesto_opcional.sql en Supabase (columnas presupuesto y moneda_presupuesto).',
+      };
+    }
+    return {
+      data: null,
+      error: updateErr?.message || 'No se pudo actualizar el presupuesto del proyecto.',
+    };
+  }
+
+  revalidatePath('/dashboard/configuracion');
+  return {
+    data: {
+      id: updated.id,
+      presupuesto:
+        updated.presupuesto != null ? Number(updated.presupuesto) : null,
+      moneda_presupuesto: updated.moneda_presupuesto ?? null,
     },
     error: null,
   };

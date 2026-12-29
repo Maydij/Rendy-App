@@ -41,6 +41,8 @@ export type Proyecto = {
   pais?: string | null;
   ciudad?: string | null;
   monedas?: string[];
+  presupuesto?: number | null;
+  moneda_presupuesto?: string | null;
   participantes?: ProyectoParticipant[];
 };
 
@@ -72,6 +74,32 @@ export function formatProjectCurrencies(monedas?: string[] | null): string {
   if (normalized.length === 0) return 'USD';
   if (normalized.length === 1) return normalized[0];
   return `Multimoneda (${normalized.join(', ')})`;
+}
+
+/**
+ * @name formatProjectBudget
+ * @description [Business Logic]: Formats an optional project budget with its designated currency
+ * or returns `"Sin límite"` when no budget cap is configured.
+ */
+export function formatProjectBudget(
+  presupuesto?: number | null,
+  moneda?: string | null
+): string {
+  if (presupuesto == null || !Number.isFinite(presupuesto) || presupuesto <= 0) {
+    return 'Sin límite';
+  }
+  const currency = (moneda || 'USD').trim().toUpperCase();
+  const formattedNumber = presupuesto.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  if (currency === 'VES') {
+    return `Bs. ${formattedNumber} VES`;
+  }
+  if (currency === 'EUR') {
+    return `€${formattedNumber} EUR`;
+  }
+  return `$${formattedNumber} ${currency}`;
 }
 
 /**

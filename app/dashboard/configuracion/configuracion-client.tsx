@@ -28,6 +28,7 @@ import {
 import {
   crearProyecto,
   actualizarUsuariosProyecto,
+  actualizarPresupuestoProyecto,
   toggleProyecto,
   eliminarProyecto,
   crearMetodoPago,
@@ -53,6 +54,7 @@ import {
   type Empresa,
   type Metodo,
   type PendingInvitation,
+  type ProjectCurrencyCode,
   type Proyecto,
   type SubscriptionInfo,
   type Usuario,
@@ -62,6 +64,7 @@ import { CategoriasTabSection, ModalNuevaCategoria } from './_components/Categor
 import {
   ModalGestionarUsuariosProyecto,
   ModalNuevoProyecto,
+  ModalPresupuestoProyecto,
   type CreateProjectFormPayload,
 } from './_components/ProjectModals';
 import {
@@ -174,6 +177,8 @@ export default function ConfiguracionClient({
   const [isSubmittingProject, setIsSubmittingProject] = useState(false);
   const [managingProjectTarget, setManagingProjectTarget] = useState<Proyecto | null>(null);
   const [isUpdatingProjectUsers, setIsUpdatingProjectUsers] = useState(false);
+  const [budgetProjectTarget, setBudgetProjectTarget] = useState<Proyecto | null>(null);
+  const [isUpdatingProjectBudget, setIsUpdatingProjectBudget] = useState(false);
 
   const [isNewMethodModalOpen, setIsNewMethodModalOpen] = useState(false);
   const [isSubmittingMethod, setIsSubmittingMethod] = useState(false);
@@ -492,6 +497,56 @@ export default function ConfiguracionClient({
       return false;
     } finally {
       setIsUpdatingProjectUsers(false);
+    }
+  };
+
+  /**
+   * @name handleUpdateProjectBudget
+   * @description [Business Logic]: Sets, edits, or removes the optional budget limit
+   * on an existing project exclusively for ADMIN users.
+   */
+  const handleUpdateProjectBudget = async (
+    proyectoId: string,
+    presupuesto: number | null,
+    monedaPresupuesto: ProjectCurrencyCode | null
+  ): Promise<boolean> => {
+    setIsUpdatingProjectBudget(true);
+    try {
+      const res = await actualizarPresupuestoProyecto({
+        proyectoId,
+        presupuesto,
+        monedaPresupuesto,
+      });
+
+      if (res?.error || !res?.data) {
+        toast(`❌ ${res?.error || 'Error al actualizar el presupuesto del proyecto.'}`);
+        return false;
+      }
+
+      setProyectos((prev) =>
+        prev.map((p) =>
+          p.id === proyectoId
+            ? {
+                ...p,
+                presupuesto: res.data.presupuesto,
+                moneda_presupuesto: res.data.moneda_presupuesto,
+              }
+            : p
+        )
+      );
+
+      toast(
+        res.data.presupuesto != null
+          ? '✅ Presupuesto del proyecto guardado.'
+          : '✅ Proyecto actualizado sin límite de presupuesto.'
+      );
+      router.refresh();
+      return true;
+    } catch {
+      toast('❌ Error al guardar el presupuesto del proyecto.');
+      return false;
+    } finally {
+      setIsUpdatingProjectBudget(false);
     }
   };
 
@@ -956,6 +1011,7 @@ export default function ConfiguracionClient({
             isPending={isPending}
             onOpenNewProjectModal={() => setIsNewProjectModalOpen(true)}
             onManageProjectUsers={(project) => setManagingProjectTarget(project)}
+            onManageProjectBudget={(project) => setBudgetProjectTarget(project)}
             onToggleProyecto={handleToggleProyecto}
             onEliminarProyecto={handleEliminarProyecto}
           />
@@ -1035,6 +1091,14 @@ export default function ConfiguracionClient({
         isSubmitting={isUpdatingProjectUsers}
         onClose={() => setManagingProjectTarget(null)}
         onSubmit={handleUpdateProjectUsers}
+      />
+
+      {/* ── Project Optional Budget Modal ── */}
+      <ModalPresupuestoProyecto
+        proyecto={budgetProjectTarget}
+        isSubmitting={isUpdatingProjectBudget}
+        onClose={() => setBudgetProjectTarget(null)}
+        onSubmit={handleUpdateProjectBudget}
       />
 
       {/* ── New Payment Method Modal ── */}
