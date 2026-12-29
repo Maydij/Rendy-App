@@ -18,7 +18,7 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import type { ReportHistoryItem } from '../actions';
-import type { ReportFilters } from '@/lib/services/excelReportGenerator';
+import type { ReportFilters } from '@/lib/types/reportes';
 import { FiscalDisclaimerBanner } from '@/components/dashboard/FiscalDisclaimerBanner';
 
 interface ReportHistoryTableProps {
@@ -29,6 +29,29 @@ interface ReportHistoryTableProps {
 }
 
 const ITEMS_PER_PAGE = 6;
+
+function formatExpenseTypeLabel(type?: string): string {
+  switch (type) {
+    case 'REEMBOLSOS':
+      return 'Solo Reembolsos';
+    case 'GASTOS':
+      return 'Solo Gastos';
+    case 'VIATICOS':
+      return 'Viáticos';
+    case 'CORPORATIVO':
+      return 'Tarjeta Corporativa';
+    default:
+      return 'Todo (Gastos + Reembolsos)';
+  }
+}
+
+function formatRecordUnit(count: number, type?: string): string {
+  if (type === 'REEMBOLSOS') return count === 1 ? 'reembolso' : 'reembolsos';
+  if (type === 'GASTOS' || type === 'VIATICOS' || type === 'CORPORATIVO') {
+    return count === 1 ? 'gasto' : 'gastos';
+  }
+  return count === 1 ? 'registro' : 'registros';
+}
 
 function getInitials(name: string): string {
   const parts = (name || 'US').trim().split(/\s+/);
@@ -192,11 +215,9 @@ export function ReportHistoryTable({
                               {item.filters.currency}
                             </span>
                           )}
-                          {item.filters.expenseType && item.filters.expenseType !== 'ALL' && (
-                            <span className="px-2 py-0.5 rounded-md bg-secondary/15 text-secondary text-[11px] font-semibold">
-                              {item.filters.expenseType}
-                            </span>
-                          )}
+                          <span className="px-2 py-0.5 rounded-md bg-secondary/15 text-secondary text-[11px] font-semibold">
+                            {formatExpenseTypeLabel(item.filters.expenseType)}
+                          </span>
                         </div>
                       </td>
 
@@ -204,7 +225,7 @@ export function ReportHistoryTable({
                       <td className="py-4 px-3 text-center font-semibold text-on-surface whitespace-nowrap">
                         {item.totalExpenses}{' '}
                         <span className="text-on-surface-variant font-normal text-xs">
-                          {item.totalExpenses === 1 ? 'gasto' : 'gastos'}
+                          {formatRecordUnit(item.totalExpenses, item.filters.expenseType)}
                         </span>
                       </td>
 
@@ -297,7 +318,10 @@ export function ReportHistoryTable({
                         : 'Todo el histórico'}
                     </span>
                     <span className="px-2 py-0.5 rounded bg-surface-container-lowest text-on-surface text-[10px] font-semibold">
-                      {item.totalExpenses} gastos
+                      {item.totalExpenses} {formatRecordUnit(item.totalExpenses, item.filters.expenseType)}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-secondary/15 text-secondary text-[10px] font-semibold">
+                      {formatExpenseTypeLabel(item.filters.expenseType)}
                     </span>
                     {item.filters.currency && item.filters.currency !== 'ALL' && (
                       <span className="px-2 py-0.5 rounded bg-primary/15 text-primary text-[10px] font-bold">

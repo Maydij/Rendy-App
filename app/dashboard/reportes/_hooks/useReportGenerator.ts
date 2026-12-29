@@ -13,7 +13,7 @@ import {
   exportAccountingReportAction,
   type ExportReportResult,
 } from '../actions';
-import type { ReportFilters } from '@/lib/services/excelReportGenerator';
+import type { ReportFilters } from '@/lib/types/reportes';
 
 export interface UseReportGeneratorReturn {
   filters: ReportFilters;
@@ -80,13 +80,16 @@ export function useReportGenerator(): UseReportGeneratorReturn {
     setFilters((prev) => ({
       ...prev,
       [key]: value,
+      ...(key === 'expenseType' && value === 'REEMBOLSOS' ? { projectId: 'ALL' } : {}),
     }));
     setErrorMessage(null);
+    setLastResult(null);
   }, []);
 
   const resetFilters = useCallback(() => {
     setFilters(DEFAULT_FILTERS);
     setErrorMessage(null);
+    setLastResult(null);
   }, []);
 
   const clearNotifications = useCallback(() => {
@@ -98,6 +101,7 @@ export function useReportGenerator(): UseReportGeneratorReturn {
     async (overrideFilters?: ReportFilters): Promise<ExportReportResult | null> => {
       setIsGenerating(true);
       setErrorMessage(null);
+      setLastResult(null);
 
       try {
         const activeFilters = overrideFilters || filters;

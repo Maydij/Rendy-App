@@ -8,15 +8,237 @@
  */
 
 import { revalidatePath } from 'next/cache';
+import { z } from 'zod';
 import { supabaseServer } from '@/lib/supabase-server';
 import { requireAuthenticatedSession } from '@/lib/auth/session-context';
 import { normalizeMoneda, getExchangeRates } from '@/lib/currency';
 import { computeFiscalBreakdown } from '@/lib/services/taxRulesEngine';
+import { generateAccountingExcelReport } from '@/lib/services/excelReportGenerator';
 import {
-  generateAccountingExcelReport,
-  type ReportFilters,
+  resolveNormalizedReportScope,
+  type ReportExportScope,
   type ReportExpenseItem,
-} from '@/lib/services/excelReportGenerator';
+  type ReportExpenseTypeFilter,
+  type ReportFilters,
+} from '@/lib/types/reportes';
+
+export type { ReportFilters, ReportExportScope, ReportExpenseTypeFilter, ReportExpenseItem };
+
+const ReportFiltersSchema = z
+  .object({
+    dateFrom: z
+      .string()
+      .trim()
+      .refine((v) => v === '' || /^\d{4}-\d{2}-\d{2}$/.test(v), 'Fecha inicial inválida')
+      .optional(),
+    dateTo: z
+      .string()
+      .trim()
+      .refine((v) => v === '' || /^\d{4}-\d{2}-\d{2}$/.test(v), 'Fecha final inválida')
+      .optional(),
+    currency: z.string().trim().max(16).optional(),
+    projectId: z.string().trim().max(64).optional(),
+    employeeId: z.string().trim().max(64).optional(),
+    expenseType: z
+      .enum(['ALL', 'GASTOS', 'REEMBOLSOS', 'VIATICOS', 'CORPORATIVO'])
+      .optional(),
+    projectName: z.string().trim().max(200).optional(),
+    employeeName: z.string().trim().max(200).optional(),
+  })
+  .strict();
+
+interface RawReportExpenseRow {
+  id: string;
+  fecha_gasto: string | null;
+  creado_en: string | null;
+  es_reembolso: boolean | null;
+  metodo_pago_id: string | null;
+  viatico_id: string | null;
+  solicitud_id: string | null;
+  usuario_id: string | null;
+  proyecto_id: string | null;
+  categoria: string | null;
+  comercio: string | null;
+  rif_comercio: string | null;
+  numero_factura: string | null;
+  concepto: string | null;
+  moneda: string | null;
+  moneda_original: string | null;
+  monto: number | string | null;
+  tasa_cambio: number | string | null;
+  base_imponible_ves: number | string | null;
+  exento_ves: number | string | null;
+  iva_ves: number | string | null;
+  igtf_ves: number | string | null;
+  monto_ves: number | string | null;
+  monto_usd: number | string | null;
+  estado: string | null;
+  comentario_rechazo: string | null;
+  url_comprobante: string | null;
+  url_comprobante_pago: string | null;
+  fecha_transferencia: string | null;
+  datos_ocr: Record<string, unknown> | null;
+  pais_gasto: string | null;
+  estado_region: string | null;
+  ciudad: string | null;
+  codigo_postal: string | null;
+  estado_tax_usa: string | null;
+  subtotal_usd: number | string | null;
+  sales_tax_usd: number | string | null;
+  propina_usd: number | string | null;
+  estado_resolucion?: string | null;
+  monto_aprobado_usd?: number | string | null;
+  monto_aprobado_original?: number | string | null;
+  motivo_resolucion?: string | null;
+  resuelto_en?: string | null;
+  tiene_validez_fiscal?: boolean | null;
+  tiene_sales_tax?: boolean | null;
+  tipo_documento?: string | null;
+}
+
+const BASE_GASTOS_REPORT_SELECT = `
+  id,
+  fecha_gasto,
+  creado_en,
+  es_reembolso,
+  metodo_pago_id,
+  viatico_id,
+  solicitud_id,
+  usuario_id,
+  proyecto_id,
+  categoria,
+  comercio,
+  rif_comercio,
+  numero_factura,
+  concepto,
+  moneda,
+  moneda_original,
+  monto,
+  tasa_cambio,
+  base_imponible_ves,
+  exento_ves,
+  iva_ves,
+  igtf_ves,
+  monto_ves,
+  monto_usd,
+  estado,
+  comentario_rechazo,
+  url_comprobante,
+  url_comprobante_pago,
+  fecha_transferencia,
+  datos_ocr,
+  pais_gasto,
+  estado_region,
+  ciudad,
+  codigo_postal,
+  estado_tax_usa,
+  subtotal_usd,
+  sales_tax_usd,
+  propina_usd
+`;
+
+const RESOLUTION_GASTOS_SELECT = `
+  ${BASE_GASTOS_REPORT_SELECT},
+  estado_resolucion,
+  monto_aprobado_usd,
+  monto_aprobado_original,
+  motivo_resolucion,
+  resuelto_en
+`;
+
+function isMissingResolutionColumnsError(
+  err: { code?: string | null; message?: string | null } | null
+): boolean {
+  if (!err) return false;
+  const code = err.code ?? '';
+  const msg = err.message ?? '';
+  return (
+    code === 'PGRST204' ||
+    code === '42703' ||
+    msg.includes('estado_resolucion') ||
+    msg.includes('monto_aprobado_usd') ||
+    msg.includes('monto_aprobado_original') ||
+    msg.includes('motivo_resolucion') ||
+    msg.includes('resuelto_en') ||
+    msg.includes('schema cache')
+  );
+}
+
+/**
+ * @name queryReportExpenses
+ * @description [Business Logic]: Fetches tenant-isolated expense and reimbursement rows with
+ * strict role-based user scoping and graceful schema fallback if resolution columns are absent.
+ */
+async function queryReportExpenses(params: {
+  empresaId: string;
+  enforcedEmployeeId?: string;
+  filters: ReportFilters;
+  rawTypeFilter: ReportExpenseTypeFilter;
+  exportScope: ReportExportScope;
+}) {
+  const buildQuery = (selectClause: string) => {
+    let query = supabaseServer
+      .from('gastos')
+      .select(selectClause)
+      .eq('empresa_id', params.empresaId);
+
+    if (params.enforcedEmployeeId) {
+      query = query.eq('usuario_id', params.enforcedEmployeeId);
+    }
+
+    if (params.filters.dateFrom) {
+      query = query.gte('fecha_gasto', params.filters.dateFrom);
+    }
+    if (params.filters.dateTo) {
+      query = query.lte('fecha_gasto', params.filters.dateTo);
+    }
+
+    // Reimbursements have proyecto_id = null, so skip project filter when exporting reimbursements only
+    if (
+      params.exportScope !== 'REEMBOLSOS' &&
+      params.filters.projectId &&
+      params.filters.projectId !== 'ALL'
+    ) {
+      query = query.eq('proyecto_id', params.filters.projectId);
+    }
+
+    if (params.rawTypeFilter === 'REEMBOLSOS') {
+      query = query.eq('es_reembolso', true);
+    } else if (params.rawTypeFilter === 'GASTOS') {
+      query = query.eq('es_reembolso', false);
+    } else if (params.rawTypeFilter === 'VIATICOS') {
+      query = query
+        .eq('es_reembolso', false)
+        .or('viatico_id.not.is.null,solicitud_id.not.is.null');
+    } else if (params.rawTypeFilter === 'CORPORATIVO') {
+      query = query
+        .eq('es_reembolso', false)
+        .not('metodo_pago_id', 'is', null)
+        .is('viatico_id', null)
+        .is('solicitud_id', null);
+    }
+
+    return query.order('fecha_gasto', { ascending: false });
+  };
+
+  const primaryRes = await buildQuery(RESOLUTION_GASTOS_SELECT);
+  if (!primaryRes.error) {
+    return {
+      data: (primaryRes.data ?? []) as unknown as RawReportExpenseRow[],
+      error: null,
+    };
+  }
+
+  if (isMissingResolutionColumnsError(primaryRes.error)) {
+    const fallbackRes = await buildQuery(BASE_GASTOS_REPORT_SELECT);
+    return {
+      data: (fallbackRes.data ?? []) as unknown as RawReportExpenseRow[],
+      error: fallbackRes.error,
+    };
+  }
+
+  return { data: [] as RawReportExpenseRow[], error: primaryRes.error };
+}
 
 /* ─────────────────────────────────────────────────────────────
  * Types
@@ -94,10 +316,30 @@ function resolveTrueCurrency(g: {
  * tax rules, constructs an international Excel spreadsheet, and returns Base64 for download.
  */
 export async function exportAccountingReportAction(
-  filters: ReportFilters
+  rawFilters: ReportFilters
 ): Promise<ExportReportResult> {
   try {
     const session = await requireAuthenticatedSession();
+
+    const parsed = ReportFiltersSchema.safeParse(rawFilters ?? {});
+    if (!parsed.success) {
+      return {
+        success: false,
+        error: parsed.error.issues[0]?.message || 'Parámetros de reporte inválidos.',
+      };
+    }
+
+    const filters: ReportFilters = parsed.data;
+    if (filters.dateFrom && filters.dateTo && filters.dateFrom > filters.dateTo) {
+      return {
+        success: false,
+        error: 'La fecha inicial no puede ser posterior a la fecha final.',
+      };
+    }
+
+    const rawTypeFilter: ReportExpenseTypeFilter = filters.expenseType || 'ALL';
+    const exportScope = resolveNormalizedReportScope(rawTypeFilter);
+    const isRestrictedEmployee = session.role !== 'ADMIN';
 
     // 1. Fetch Company Information
     const { data: companyData } = await supabaseServer
@@ -108,125 +350,85 @@ export async function exportAccountingReportAction(
 
     const companyName = companyData?.nombre || 'Rendy Technologies';
 
-    // 2. Build Query with Dynamic Filters
-    let query = supabaseServer
-      .from('gastos')
-      .select(`
-        id,
-        fecha_gasto,
-        creado_en,
-        es_reembolso,
-        metodo_pago_id,
-        viatico_id,
-        solicitud_id,
-        usuario_id,
-        proyecto_id,
-        categoria,
-        comercio,
-        rif_comercio,
-        numero_factura,
-        concepto,
-        moneda,
-        moneda_original,
-        monto,
-        tasa_cambio,
-        base_imponible_ves,
-        exento_ves,
-        iva_ves,
-        igtf_ves,
-        monto_ves,
-        monto_usd,
-        estado,
-        url_comprobante,
-        datos_ocr,
-        pais_gasto,
-        estado_region,
-        ciudad,
-        codigo_postal,
-        estado_tax_usa,
-        subtotal_usd,
-        sales_tax_usd,
-        propina_usd
-      `)
-      .eq('empresa_id', session.empresaId);
+    // Enforce role-based employee isolation strictly: non-ADMIN users can ONLY export their own data
+    const enforcedEmployeeId = isRestrictedEmployee
+      ? session.userId
+      : filters.employeeId && filters.employeeId !== 'ALL'
+        ? filters.employeeId
+        : undefined;
 
-    // Enforce role-based employee isolation strictly
-    const enforcedEmployeeId =
-      session.role === 'EMPLOYEE'
-        ? session.userId
-        : filters.employeeId && filters.employeeId !== 'ALL'
-          ? filters.employeeId
-          : undefined;
-
-    // Role-based isolation: Employees only export their own expenses
-    if (session.role === 'EMPLOYEE') {
-      query = query.eq('usuario_id', session.userId);
-    } else if (enforcedEmployeeId) {
-      query = query.eq('usuario_id', enforcedEmployeeId);
-    }
-
-    // Filter by Date Range
-    if (filters.dateFrom) {
-      query = query.gte('fecha_gasto', filters.dateFrom);
-    }
-    if (filters.dateTo) {
-      query = query.lte('fecha_gasto', filters.dateTo);
-    }
-
-    // Filter by Project
-    if (filters.projectId && filters.projectId !== 'ALL') {
-      query = query.eq('proyecto_id', filters.projectId);
-    }
-
-    // Filter by Expense Type
-    if (filters.expenseType === 'REEMBOLSOS') {
-      query = query.eq('es_reembolso', true);
-    } else if (filters.expenseType === 'VIATICOS') {
-      query = query.eq('es_reembolso', false);
-    }
-
-    // Execute query ordered chronologically
-    const { data: expensesRaw, error: expensesError } = await query.order('fecha_gasto', { ascending: false });
-
-    if (expensesError) {
-      console.error('❌ [exportAccountingReportAction] Database query error:', expensesError);
-      return { success: false, error: 'Error al consultar los registros de gastos en la base de datos.' };
-    }
-
-    // 3. Resolve Reference Lookups (Users and Projects)
-    const [{ data: usersData }, { data: projectsData }, liveRates] = await Promise.all([
+    // 2. Resolve Reference Lookups (Users, Projects, Payment Methods, and Exchange Rates) scoped by empresa_id
+    const [
+      { data: usersData },
+      { data: projectsData },
+      paymentMethodsRes,
+      liveRates,
+    ] = await Promise.all([
       supabaseServer.from('usuarios').select('id, nombre').eq('empresa_id', session.empresaId),
       supabaseServer.from('proyectos').select('id, nombre').eq('empresa_id', session.empresaId),
+      supabaseServer.from('metodos_pago').select('id, nombre').eq('empresa_id', session.empresaId),
       getExchangeRates(),
     ]);
 
     const userMap = new Map<string, string>();
     (usersData || []).forEach((u) => userMap.set(u.id, u.nombre));
 
+    // Verify cross-tenant employee ID cannot be queried by ADMIN either
+    if (enforcedEmployeeId && !isRestrictedEmployee && !userMap.has(enforcedEmployeeId)) {
+      return {
+        success: false,
+        error: 'El colaborador seleccionado no pertenece a tu organización.',
+      };
+    }
+
     const projectMap = new Map<string, string>();
     (projectsData || []).forEach((p) => projectMap.set(p.id, p.nombre));
 
-    const selectedProjectName =
-      filters.projectId && filters.projectId !== 'ALL'
-        ? projectMap.get(filters.projectId) || 'Proyecto Especificado'
-        : 'Todos los Proyectos';
+    const paymentMethodMap = new Map<string, string>();
+    if (!paymentMethodsRes.error && paymentMethodsRes.data) {
+      paymentMethodsRes.data.forEach((pm) => paymentMethodMap.set(pm.id, pm.nombre));
+    }
 
-    const selectedEmployeeName =
-      filters.employeeId && filters.employeeId !== 'ALL'
+    // 3. Execute Tenant-Isolated & Role-Scoped Query
+    const { data: expensesRaw, error: expensesError } = await queryReportExpenses({
+      empresaId: session.empresaId,
+      enforcedEmployeeId,
+      filters,
+      rawTypeFilter,
+      exportScope,
+    });
+
+    if (expensesError) {
+      console.error('❌ [exportAccountingReportAction] Database query error:', expensesError);
+      return { success: false, error: 'Error al consultar los registros en la base de datos.' };
+    }
+
+    const effectiveProjectId = exportScope === 'REEMBOLSOS' ? 'ALL' : (filters.projectId || 'ALL');
+    const selectedProjectName =
+      exportScope === 'REEMBOLSOS'
+        ? 'No aplica (Reembolsos personales)'
+        : effectiveProjectId !== 'ALL'
+          ? projectMap.get(effectiveProjectId) || 'Proyecto Especificado'
+          : 'Todos los Proyectos';
+
+    const selectedEmployeeName = isRestrictedEmployee
+      ? userMap.get(session.userId) || 'Mis Registros'
+      : filters.employeeId && filters.employeeId !== 'ALL'
         ? userMap.get(filters.employeeId) || 'Colaborador Especificado'
         : 'Todos los Colaboradores';
 
-    // 4. Transform, Filter by Currency, and Compute Localized Taxes
+    // 4. Transform, Filter by Currency, and Compute Localized Taxes & Reimbursement Resolutions
     const filterCurrency = filters.currency && filters.currency !== 'ALL' ? filters.currency : null;
     const detectedCurrenciesSet = new Set<string>();
 
     const normalizedExpenses: ReportExpenseItem[] = [];
 
     for (const g of expensesRaw || []) {
+      const ocrData = g.datos_ocr;
       const resolvedCurrency = resolveTrueCurrency({
         moneda: g.moneda,
         moneda_original: g.moneda_original,
-        datos_ocr: g.datos_ocr as Record<string, unknown> | null,
+        datos_ocr: ocrData,
       });
 
       // Apply currency filter if active
@@ -236,8 +438,9 @@ export async function exportAccountingReportAction(
 
       detectedCurrenciesSet.add(resolvedCurrency);
 
+      const isReimbursement = Boolean(g.es_reembolso);
       let expenseType: 'Viático' | 'Reembolso' | 'Tarjeta Corporativa' = 'Viático';
-      if (g.es_reembolso) {
+      if (isReimbursement) {
         expenseType = 'Reembolso';
       } else if (g.metodo_pago_id && !g.viatico_id && !g.solicitud_id) {
         expenseType = 'Tarjeta Corporativa';
@@ -262,37 +465,97 @@ export async function exportAccountingReportAction(
       }
 
       // Compute Fiscal Breakdown according to Jurisdiction Laws
-      const fiscal = computeFiscalBreakdown(
-        amount,
-        resolvedCurrency,
-        g.datos_ocr as Record<string, unknown> | null,
-        {
-          base_imponible_ves: g.base_imponible_ves,
-          iva_ves: g.iva_ves,
-          exento_ves: g.exento_ves,
-          igtf_ves: g.igtf_ves,
-          rif_comercio: g.rif_comercio,
-          tiene_validez_fiscal: (g as Record<string, unknown>).tiene_validez_fiscal != null
-            ? Boolean((g as Record<string, unknown>).tiene_validez_fiscal)
-            : (g.datos_ocr as Record<string, unknown>)?.tiene_validez_fiscal != null
-            ? Boolean((g.datos_ocr as Record<string, unknown>).tiene_validez_fiscal)
-            : true,
+      const fiscal = computeFiscalBreakdown(amount, resolvedCurrency, ocrData, {
+        base_imponible_ves: g.base_imponible_ves != null ? Number(g.base_imponible_ves) : null,
+        iva_ves: g.iva_ves != null ? Number(g.iva_ves) : null,
+        exento_ves: g.exento_ves != null ? Number(g.exento_ves) : null,
+        igtf_ves: g.igtf_ves != null ? Number(g.igtf_ves) : null,
+        rif_comercio: g.rif_comercio,
+        tiene_validez_fiscal:
+          g.tiene_validez_fiscal != null
+            ? Boolean(g.tiene_validez_fiscal)
+            : ocrData?.tiene_validez_fiscal != null
+              ? Boolean(ocrData.tiene_validez_fiscal)
+              : true,
+      });
+
+      const rawStatus = (g.estado || 'PENDIENTE').toUpperCase();
+      const rawResolutionStatus = g.estado_resolucion
+        ? g.estado_resolucion.toUpperCase()
+        : isReimbursement
+          ? rawStatus === 'RECHAZADO'
+            ? 'RECHAZADO'
+            : rawStatus === 'PROCESADO' || rawStatus === 'TRANSFERIDO'
+              ? 'APROBADO_TOTAL'
+              : 'PENDIENTE'
+          : null;
+
+      let approvedAmountUsd: number | null = null;
+      let approvedAmountLocal: number | null = null;
+
+      if (isReimbursement) {
+        if (rawStatus === 'RECHAZADO' || rawResolutionStatus === 'RECHAZADO') {
+          approvedAmountUsd = 0;
+          approvedAmountLocal = 0;
+        } else if (rawResolutionStatus === 'APROBADO_PARCIAL' && g.monto_aprobado_usd != null) {
+          approvedAmountUsd = Number(Number(g.monto_aprobado_usd).toFixed(2));
+          if (g.monto_aprobado_original != null) {
+            approvedAmountLocal = Number(Number(g.monto_aprobado_original).toFixed(2));
+          } else if (resolvedCurrency === 'USD') {
+            approvedAmountLocal = approvedAmountUsd;
+          } else {
+            approvedAmountLocal = rate > 0 ? Number((approvedAmountUsd * rate).toFixed(2)) : null;
+          }
+        } else if (
+          rawStatus === 'PROCESADO' ||
+          rawStatus === 'TRANSFERIDO' ||
+          rawResolutionStatus === 'APROBADO_TOTAL'
+        ) {
+          approvedAmountUsd =
+            g.monto_aprobado_usd != null
+              ? Number(Number(g.monto_aprobado_usd).toFixed(2))
+              : Number(totalUsd.toFixed(2));
+          approvedAmountLocal =
+            g.monto_aprobado_original != null
+              ? Number(Number(g.monto_aprobado_original).toFixed(2))
+              : fiscal.totalLocal;
         }
-      );
+      }
+
+      const resolvedCountryCode =
+        (g.pais_gasto && g.pais_gasto !== 'VE') || resolvedCurrency === 'VES'
+          ? g.pais_gasto || 'VE'
+          : resolvedCurrency === 'MXN'
+            ? 'MX'
+            : resolvedCurrency === 'USD'
+              ? 'US'
+              : resolvedCurrency === 'VES'
+                ? 'VE'
+                : g.pais_gasto || 'OTRO';
 
       normalizedExpenses.push({
         id: g.id,
         expenseDate: g.fecha_gasto || (g.creado_en ? g.creado_en.split('T')[0] : '—'),
         createdAt: g.creado_en || '',
+        isReimbursement,
         expenseType,
-        employeeName: g.usuario_id ? (userMap.get(g.usuario_id) || 'Usuario') : 'Sin Asignar',
-        projectName: g.proyecto_id ? (projectMap.get(g.proyecto_id) || 'General') : 'General',
+        paymentMethodName: g.metodo_pago_id
+          ? paymentMethodMap.get(g.metodo_pago_id) || 'Método Registrado'
+          : isReimbursement
+            ? 'Fondos Propios'
+            : 'Viático Asignado',
+        employeeName: g.usuario_id ? userMap.get(g.usuario_id) || 'Usuario' : 'Sin Asignar',
+        projectName: isReimbursement
+          ? 'No aplica (Reembolso)'
+          : g.proyecto_id
+            ? projectMap.get(g.proyecto_id) || 'General'
+            : 'General',
         category: g.categoria || 'Otros Gastos',
-        merchantName: g.comercio || (g.datos_ocr as Record<string, unknown>)?.comercio as string || 'Proveedor No Identificado',
+        merchantName: g.comercio || (ocrData?.comercio as string) || 'Proveedor No Identificado',
         merchantTaxId: fiscal.taxIdFormatted,
         taxIdType: fiscal.jurisdiction.taxIdLabel,
-        invoiceNumber: g.numero_factura || (g.datos_ocr as Record<string, unknown>)?.numero_factura as string || null,
-        concept: g.concepto || (g.datos_ocr as Record<string, unknown>)?.concepto as string || null,
+        invoiceNumber: g.numero_factura || (ocrData?.numero_factura as string) || null,
+        concept: g.concepto || (ocrData?.concepto as string) || null,
         jurisdictionName: `${fiscal.jurisdiction.countryName} (${fiscal.jurisdiction.taxAuthority})`,
         originalCurrency: resolvedCurrency,
         nominalAmount: amount,
@@ -303,42 +566,57 @@ export async function exportAccountingReportAction(
         specialTaxLocal: fiscal.specialTaxAmount,
         totalLocal: fiscal.totalLocal,
         totalUsd,
-        status: g.estado || 'REGISTRADO',
+        status: rawStatus,
+        resolutionStatus: rawResolutionStatus,
+        approvedAmountUsd,
+        approvedAmountLocal,
+        resolutionReason: g.motivo_resolucion || g.comentario_rechazo || null,
+        resolvedAt: g.resuelto_en || null,
+        transferDate: g.fecha_transferencia || null,
+        paymentProofUrl: g.url_comprobante_pago || null,
         receiptUrl: g.url_comprobante || null,
-        countryCode:
-          (g.pais_gasto && g.pais_gasto !== 'VE') || resolvedCurrency === 'VES'
-            ? g.pais_gasto || 'VE'
-            : resolvedCurrency === 'MXN'
-            ? 'MX'
-            : resolvedCurrency === 'USD'
-            ? 'US'
-            : resolvedCurrency === 'VES'
-            ? 'VE'
-            : g.pais_gasto || 'OTRO',
-        stateRegion: g.estado_region || ((g.datos_ocr as Record<string, unknown>)?.estado_region as string) || null,
-        city: g.ciudad || ((g.datos_ocr as Record<string, unknown>)?.ciudad as string) || null,
-        zipCode: g.codigo_postal || ((g.datos_ocr as Record<string, unknown>)?.codigo_postal as string) || null,
-        usaTaxStatus: g.estado_tax_usa || ((g.datos_ocr as Record<string, unknown>)?.estado_tax_usa as string) || 'NO_APLICA',
-        subtotalUsd: Number(g.subtotal_usd ?? ((g.datos_ocr as Record<string, unknown>)?.subtotal_usd ?? (totalUsd - Number(g.sales_tax_usd || 0) - Number(g.propina_usd || 0)))),
-        salesTaxUsd: Number(g.sales_tax_usd ?? ((g.datos_ocr as Record<string, unknown>)?.sales_tax_usd ?? 0)),
-        tipUsd: Number(g.propina_usd ?? ((g.datos_ocr as Record<string, unknown>)?.propina_usd ?? 0)),
-        tieneSalesTax: Boolean(
-          (g as Record<string, unknown>).tiene_sales_tax ??
-          ((g.datos_ocr as Record<string, unknown>)?.tiene_sales_tax) ??
-          (Number(g.sales_tax_usd ?? ((g.datos_ocr as Record<string, unknown>)?.sales_tax_usd ?? 0)) > 0)
+        countryCode: resolvedCountryCode,
+        stateRegion: g.estado_region || (ocrData?.estado_region as string) || null,
+        city: g.ciudad || (ocrData?.ciudad as string) || null,
+        zipCode: g.codigo_postal || (ocrData?.codigo_postal as string) || null,
+        usaTaxStatus: g.estado_tax_usa || (ocrData?.estado_tax_usa as string) || 'NO_APLICA',
+        subtotalUsd: Number(
+          g.subtotal_usd ??
+            (ocrData?.subtotal_usd ??
+              totalUsd - Number(g.sales_tax_usd || 0) - Number(g.propina_usd || 0))
         ),
-        hasFiscalValidity: (g as Record<string, unknown>).tiene_validez_fiscal != null
-          ? Boolean((g as Record<string, unknown>).tiene_validez_fiscal)
-          : (g.datos_ocr as Record<string, unknown>)?.tiene_validez_fiscal != null
-          ? Boolean((g.datos_ocr as Record<string, unknown>).tiene_validez_fiscal)
-          : true,
-        documentType: (g as Record<string, unknown>).tipo_documento as string ||
-          ((g.datos_ocr as Record<string, unknown>)?.tipo_documento as string) ||
-          'FACTURA_FISCAL',
+        salesTaxUsd: Number(g.sales_tax_usd ?? (ocrData?.sales_tax_usd ?? 0)),
+        tipUsd: Number(g.propina_usd ?? (ocrData?.propina_usd ?? 0)),
+        tieneSalesTax: Boolean(
+          g.tiene_sales_tax ??
+            ocrData?.tiene_sales_tax ??
+            Number(g.sales_tax_usd ?? (ocrData?.sales_tax_usd ?? 0)) > 0
+        ),
+        hasFiscalValidity:
+          g.tiene_validez_fiscal != null
+            ? Boolean(g.tiene_validez_fiscal)
+            : ocrData?.tiene_validez_fiscal != null
+              ? Boolean(ocrData.tiene_validez_fiscal)
+              : true,
+        documentType:
+          (g.tipo_documento as string) || (ocrData?.tipo_documento as string) || 'FACTURA_FISCAL',
       });
     }
 
     const totalCount = normalizedExpenses.length;
+    if (totalCount === 0) {
+      const emptyTarget =
+        exportScope === 'REEMBOLSOS'
+          ? 'solicitudes de reembolso'
+          : exportScope === 'GASTOS'
+            ? 'gastos operativos'
+            : 'gastos ni reembolsos';
+      return {
+        success: false,
+        error: `No se encontraron ${emptyTarget} para los filtros seleccionados.`,
+      };
+    }
+
     const totalUsd = normalizedExpenses.reduce((sum, item) => sum + item.totalUsd, 0);
     const detectedCurrencies = Array.from(detectedCurrenciesSet);
 
@@ -347,13 +625,21 @@ export async function exportAccountingReportAction(
     const generatingUserName =
       generatingUser?.nombre || (session.role === 'ADMIN' ? 'Administrador Rendy' : 'Colaborador Rendy');
 
+    const scopeLabel = isRestrictedEmployee
+      ? 'Alcance Personal (Solo tus gastos y reembolsos)'
+      : 'Toda la Organización';
+
     // 5. Generate Excel Workbook Binary
     const uint8Array = await generateAccountingExcelReport({
       companyName,
       companyRif: 'J-50000000-0',
       generatedByName: generatingUserName,
+      scopeLabel,
       filters: {
         ...filters,
+        projectId: effectiveProjectId,
+        employeeId: isRestrictedEmployee ? session.userId : (filters.employeeId || 'ALL'),
+        expenseType: rawTypeFilter,
         projectName: selectedProjectName,
         employeeName: selectedEmployeeName,
       },
@@ -362,25 +648,38 @@ export async function exportAccountingReportAction(
 
     const base64 = Buffer.from(uint8Array).toString('base64');
     const dateStamp = new Date().toISOString().slice(0, 10);
-    const filename = `Reporte_Contable_Rendy_${dateStamp}_${Date.now().toString().slice(-4)}.xlsx`;
+    const uniqueSuffix = Date.now().toString().slice(-4);
+    const filenamePrefix =
+      rawTypeFilter === 'REEMBOLSOS'
+        ? 'Reporte_Reembolsos_Rendy'
+        : rawTypeFilter === 'GASTOS'
+          ? 'Reporte_Gastos_Rendy'
+          : rawTypeFilter === 'VIATICOS'
+            ? 'Reporte_Viaticos_Rendy'
+            : rawTypeFilter === 'CORPORATIVO'
+              ? 'Reporte_Corporativo_Rendy'
+              : 'Reporte_Completo_Rendy';
+    const filename = `${filenamePrefix}_${dateStamp}_${uniqueSuffix}.xlsx`;
 
     // 6. Audit in `reportes_generados` Table (Strictly isolated by empresa_id & usuario_id)
     const totalVesAmount = normalizedExpenses
       .filter((e) => e.originalCurrency === 'VES')
       .reduce((sum, e) => sum + e.totalLocal, 0);
 
+    const auditedFilters: ReportFilters = {
+      dateFrom: filters.dateFrom || '',
+      dateTo: filters.dateTo || '',
+      currency: filters.currency || 'ALL',
+      projectId: effectiveProjectId,
+      employeeId: isRestrictedEmployee ? session.userId : (filters.employeeId || 'ALL'),
+      expenseType: rawTypeFilter,
+    };
+
     const historyItem: ReportHistoryItem = {
       id: `rep_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       reportName: filename.replace('.xlsx', ''),
       format: 'XLSX',
-      filters: {
-        dateFrom: filters.dateFrom || '',
-        dateTo: filters.dateTo || '',
-        currency: filters.currency || 'ALL',
-        projectId: filters.projectId || 'ALL',
-        employeeId: session.role === 'EMPLOYEE' ? session.userId : (filters.employeeId || 'ALL'),
-        expenseType: filters.expenseType || 'ALL',
-      },
+      filters: auditedFilters,
       totalExpenses: totalCount,
       totalUsd: Number(totalUsd.toFixed(2)),
       totalVes: Number(totalVesAmount.toFixed(2)),
@@ -398,9 +697,9 @@ export async function exportAccountingReportAction(
           dateFrom: filters.dateFrom || null,
           dateTo: filters.dateTo || null,
           currency: filters.currency || 'ALL',
-          projectId: filters.projectId || 'ALL',
-          employeeId: session.role === 'EMPLOYEE' ? session.userId : (filters.employeeId || 'ALL'),
-          expenseType: filters.expenseType || 'ALL',
+          projectId: effectiveProjectId,
+          employeeId: isRestrictedEmployee ? session.userId : (filters.employeeId || 'ALL'),
+          expenseType: rawTypeFilter,
           detectedCurrencies,
         },
         total_gastos_incluidos: totalCount,
@@ -472,17 +771,38 @@ export async function getReportHistoryAction(): Promise<ReportHistoryItem[]> {
     const userMap = new Map<string, string>();
     (users || []).forEach((u) => userMap.set(u.id, u.nombre));
 
-    return reports.map((r) => ({
-      id: r.id,
-      reportName: r.nombre_reporte,
-      format: r.formato,
-      filters: (r.filtros_aplicados as ReportFilters) || {},
-      totalExpenses: r.total_gastos_incluidos || 0,
-      totalUsd: Number(r.monto_total_usd || 0),
-      totalVes: Number(r.monto_total_ves || 0),
-      createdAt: r.creado_en,
-      userName: r.usuario_id ? (userMap.get(r.usuario_id) || 'Usuario') : 'Usuario',
-    }));
+    return reports.map((r) => {
+      const saved = (r.filtros_aplicados ?? {}) as Record<string, unknown>;
+      const savedType =
+        typeof saved.expenseType === 'string' &&
+        ['ALL', 'GASTOS', 'REEMBOLSOS', 'VIATICOS', 'CORPORATIVO'].includes(saved.expenseType)
+          ? (saved.expenseType as ReportExpenseTypeFilter)
+          : 'ALL';
+
+      return {
+        id: r.id,
+        reportName: r.nombre_reporte,
+        format: r.formato,
+        filters: {
+          dateFrom: typeof saved.dateFrom === 'string' ? saved.dateFrom : '',
+          dateTo: typeof saved.dateTo === 'string' ? saved.dateTo : '',
+          currency: typeof saved.currency === 'string' ? saved.currency : 'ALL',
+          projectId: typeof saved.projectId === 'string' ? saved.projectId : 'ALL',
+          employeeId:
+            session.role !== 'ADMIN'
+              ? session.userId
+              : typeof saved.employeeId === 'string'
+                ? saved.employeeId
+                : 'ALL',
+          expenseType: savedType,
+        },
+        totalExpenses: r.total_gastos_incluidos || 0,
+        totalUsd: Number(r.monto_total_usd || 0),
+        totalVes: Number(r.monto_total_ves || 0),
+        createdAt: r.creado_en,
+        userName: r.usuario_id ? userMap.get(r.usuario_id) || 'Usuario' : 'Usuario',
+      };
+    });
   } catch (err) {
     console.warn('⚠️ [getReportHistoryAction] Failed to retrieve report history:', err);
     return [];
@@ -515,13 +835,13 @@ export async function getFilterOptionsAction(): Promise<FilterOptions> {
     .eq('empresa_id', session.empresaId)
     .order('nombre', { ascending: true });
 
-  // If collaborator, restrict employee filter, expenses, and project scope strictly to self
-  if (session.role === 'EMPLOYEE') {
+  // If collaborator (any non-ADMIN role), restrict employee filter, expenses, and project scope strictly to self
+  if (session.role !== 'ADMIN') {
     usuariosQuery = usuariosQuery.eq('id', session.userId);
     gastosQuery = gastosQuery.eq('usuario_id', session.userId);
 
-    // Only query projects where this employee actually has expenses or viáticos
-    const [{ data: userGastos }, { data: userViaticos }] = await Promise.all([
+    // Only query projects where this collaborator is assigned or has expenses/viáticos
+    const [{ data: userGastos }, { data: userViaticos }, assignedProjectsRes] = await Promise.all([
       supabaseServer
         .from('gastos')
         .select('proyecto_id')
@@ -534,11 +854,19 @@ export async function getFilterOptionsAction(): Promise<FilterOptions> {
         .eq('empresa_id', session.empresaId)
         .eq('usuario_id', session.userId)
         .not('proyecto_id', 'is', null),
+      supabaseServer
+        .from('proyecto_usuarios')
+        .select('proyecto_id')
+        .eq('empresa_id', session.empresaId)
+        .eq('usuario_id', session.userId),
     ]);
 
     const activeProjectIds = new Set<string>();
     (userGastos || []).forEach((g) => g.proyecto_id && activeProjectIds.add(g.proyecto_id));
     (userViaticos || []).forEach((v) => v.proyecto_id && activeProjectIds.add(v.proyecto_id));
+    if (!assignedProjectsRes.error && assignedProjectsRes.data) {
+      assignedProjectsRes.data.forEach((p) => p.proyecto_id && activeProjectIds.add(p.proyecto_id));
+    }
 
     if (activeProjectIds.size > 0) {
       proyectosQuery = proyectosQuery.in('id', Array.from(activeProjectIds));

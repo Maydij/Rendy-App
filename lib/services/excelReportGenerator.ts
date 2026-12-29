@@ -10,76 +10,28 @@
  */
 
 import ExcelJS from 'exceljs';
-import {
-  detectTaxJurisdiction,
-  JURISDICTION_CATALOG,
-  type TaxJurisdictionRules,
-} from './taxRulesEngine';
-import { US_STATE_NAMES_MAP, type EstadoTaxUSA } from './usaTaxEngine';
+import { US_STATE_NAMES_MAP } from './usaTaxEngine';
 import { FISCAL_REPORT_DISCLAIMER } from '../constants/disclaimers';
+import {
+  resolveNormalizedReportScope,
+  type ReportExpenseItem,
+  type ReportExpenseTypeFilter,
+  type ReportExportScope,
+  type ReportFilters,
+} from '@/lib/types/reportes';
 
-/* ─────────────────────────────────────────────────────────────
- * Types & Interfaces
- * ───────────────────────────────────────────────────────────── */
-
-export interface ReportFilters {
-  dateFrom?: string;
-  dateTo?: string;
-  currency?: string;
-  projectId?: string;
-  projectName?: string;
-  employeeId?: string;
-  employeeName?: string;
-  expenseType?: 'ALL' | 'VIATICOS' | 'REEMBOLSOS' | 'CORPORATIVO';
-  status?: string;
-}
-
-export interface ReportExpenseItem {
-  id: string;
-  expenseDate: string;
-  createdAt: string;
-  expenseType: 'Viático' | 'Reembolso' | 'Tarjeta Corporativa';
-  employeeName: string;
-  projectName: string;
-  category: string;
-  merchantName: string;
-  merchantTaxId: string | null;
-  taxIdType: string;
-  invoiceNumber: string | null;
-  concept: string | null;
-  jurisdictionName: string;
-  originalCurrency: string;
-  nominalAmount: number;
-  exchangeRate: number;
-  taxBaseLocal: number;
-  exemptLocal: number;
-  vatLocal: number;
-  specialTaxLocal: number;
-  totalLocal: number;
-  totalUsd: number;
-  status: string;
-  receiptUrl: string | null;
-
-  // ── USA Tax Audit & Geography ──
-  countryCode?: 'US' | 'VE' | 'MX' | 'OTRO' | string;
-  stateRegion?: string | null;
-  city?: string | null;
-  zipCode?: string | null;
-  tieneSalesTax?: boolean;
-  usaTaxStatus?: EstadoTaxUSA | string;
-  subtotalUsd?: number;
-  salesTaxUsd?: number;
-  tipUsd?: number;
-
-  // ── Fiscal Validity & Document Classification ──
-  hasFiscalValidity?: boolean;
-  documentType?: string;
-}
+export type {
+  ReportExpenseItem,
+  ReportExpenseTypeFilter,
+  ReportExportScope,
+  ReportFilters,
+};
 
 export interface GenerateExcelReportOptions {
   companyName: string;
   companyRif?: string | null;
   generatedByName: string;
+  scopeLabel?: string;
   filters: ReportFilters;
   expenses: ReportExpenseItem[];
 }
@@ -131,13 +83,19 @@ const BORDER_TOTAL: Partial<ExcelJS.Borders> = {
 
 /**
  * @name generateAccountingExcelReport
- * @description [Business Logic]: Constructs an internationalized, multi-currency Excel workbook.
- * Adapts fiscal disclosures dynamically according to the currencies detected in the filtered expenses.
+ * @description [Business Logic]: Constructs an internationalized, multi-currency Excel workbook
+ * with conditional sheet generation matching the selected export scope:
+ * - `'REEMBOLSOS'`: Generates ONLY the `"Reembolsos"` sheet (no expense sheets).
+ * - `'GASTOS'`: Generates `"Resumen Ejecutivo"`, `"Detalle de Gastos"`, and optional `"Desglose Taxes USA"` (no `"Reembolsos"` sheet).
+ * - `'ALL'`: Generates `"Resumen Ejecutivo"`, `"Detalle de Gastos"`, `"Reembolsos"`, and optional `"Desglose Taxes USA"`.
  */
 export async function generateAccountingExcelReport(
   options: GenerateExcelReportOptions
 ): Promise<Uint8Array> {
-  const { companyName, companyRif, generatedByName, filters, expenses } = options;
+  const { companyName, companyRif, generatedByName, scopeLabel, filters, expenses } = options;
+  const exportScope = resolveNormalizedReportScope(filters.expenseType);
+  const regularExpenses = expenses.filter((item) => !item.isReimbursement);
+  const reimbursementItems = expenses.filter((item) => item.isReimbursement);
 
   const workbook = new ExcelJS.Workbook();
   workbook.creator = 'Rendy Expense Intelligence';
@@ -145,14 +103,62 @@ export async function generateAccountingExcelReport(
   workbook.created = new Date();
   workbook.modified = new Date();
 
-  // 1. Build "Resumen Ejecutivo" Sheet (Dynamic multi-currency & jurisdiction tabs)
-  buildSummarySheet(workbook, { companyName, companyRif, generatedByName, filters, expenses });
-
-  // 2. Build "Detalle de Gastos" Sheet (Analytical multi-currency table)
-  buildExpenseDetailSheet(workbook, expenses);
-
-  // 3. Build "Desglose Taxes USA" Sheet (Conditional: only if report contains US expenses)
-  buildUsaTaxBreakdownSheet(workbook, { companyName, companyRif, generatedByName, filters, expenses });
+  if (exportScope === 'REEMBOLSOS') {
+    buildReimbursementsSheet(workbook, {
+      companyName,
+      companyRif,
+      generatedByName,
+      scopeLabel,
+      filters,
+      reimbursements: reimbursementItems,
+    });
+  } else if (exportScope === 'GASTOS') {
+    buildSummarySheet(workbook, {
+      companyName,
+      companyRif,
+      generatedByName,
+      scopeLabel,
+      filters,
+      expenses: regularExpenses,
+      exportScope,
+    });
+    buildExpenseDetailSheet(workbook, regularExpenses);
+    buildUsaTaxBreakdownSheet(workbook, {
+      companyName,
+      companyRif,
+      generatedByName,
+      scopeLabel,
+      filters,
+      expenses: regularExpenses,
+    });
+  } else {
+    buildSummarySheet(workbook, {
+      companyName,
+      companyRif,
+      generatedByName,
+      scopeLabel,
+      filters,
+      expenses,
+      exportScope,
+    });
+    buildExpenseDetailSheet(workbook, regularExpenses);
+    buildReimbursementsSheet(workbook, {
+      companyName,
+      companyRif,
+      generatedByName,
+      scopeLabel,
+      filters,
+      reimbursements: reimbursementItems,
+    });
+    buildUsaTaxBreakdownSheet(workbook, {
+      companyName,
+      companyRif,
+      generatedByName,
+      scopeLabel,
+      filters,
+      expenses,
+    });
+  }
 
   const buffer = await workbook.xlsx.writeBuffer();
   return new Uint8Array(buffer as ArrayBuffer);
@@ -164,9 +170,10 @@ export async function generateAccountingExcelReport(
 
 function buildSummarySheet(
   workbook: ExcelJS.Workbook,
-  data: GenerateExcelReportOptions
+  data: GenerateExcelReportOptions & { exportScope: ReportExportScope }
 ): void {
-  const { companyName, companyRif, generatedByName, filters, expenses } = data;
+  const { companyName, companyRif, generatedByName, scopeLabel, filters, expenses, exportScope } =
+    data;
   const sheet = workbook.addWorksheet('Resumen Ejecutivo', {
     views: [{ showGridLines: true }],
   });
@@ -178,6 +185,8 @@ function buildSummarySheet(
   if (detectedCurrencies.length === 0) detectedCurrencies.push('USD');
 
   const totalCount = expenses.length;
+  const regularExpenses = expenses.filter((e) => !e.isReimbursement);
+  const reimbursementExpenses = expenses.filter((e) => e.isReimbursement);
   const totalUsd = expenses.reduce((acc, curr) => acc + (curr.totalUsd || 0), 0);
 
   // Currency totals map
@@ -194,7 +203,10 @@ function buildSummarySheet(
   // Title Block
   sheet.mergeCells('B2:H2');
   const titleCell = sheet.getCell('B2');
-  titleCell.value = 'RENDY • REPORTE FINANCIERO Y RENDICIÓN DE GASTOS';
+  titleCell.value =
+    exportScope === 'ALL'
+      ? 'RENDY • REPORTE CONSOLIDADO DE GASTOS Y REEMBOLSOS'
+      : 'RENDY • REPORTE FINANCIERO Y RENDICIÓN DE GASTOS';
   titleCell.font = { name: 'Calibri', size: 16, bold: true, color: { argb: COLORS.headerBg } };
   titleCell.alignment = { vertical: 'middle', horizontal: 'left' };
   sheet.getRow(2).height = 28;
@@ -225,8 +237,8 @@ function buildSummarySheet(
       }),
     ],
     [
-      'ID Fiscal Empresa:',
-      companyRif || 'J-50000000-0',
+      'Alcance / Rol:',
+      scopeLabel || 'Organización',
       'Generado Por:',
       generatedByName || 'Administrador',
     ],
@@ -267,20 +279,36 @@ function buildSummarySheet(
   sheet.getCell('B11').font = { name: 'Calibri', size: 11, bold: true, color: { argb: COLORS.headerBg } };
   sheet.getRow(11).height = 22;
 
-  // Build dynamic KPI columns: Invoices, Total USD, and up to 4 currency totals
   const kpiItems: { title: string; value: number; format: string }[] = [
-    { title: 'Comprobantes Totales', value: totalCount, format: '#,##0' },
+    { title: 'Registros Totales', value: totalCount, format: '#,##0' },
     { title: 'Volumen Global (USD)', value: totalUsd, format: '$#,##0.00' },
   ];
+
+  if (exportScope === 'ALL') {
+    kpiItems.push(
+      {
+        title: 'Gastos Operativos (USD)',
+        value: regularExpenses.reduce((acc, c) => acc + (c.totalUsd || 0), 0),
+        format: '$#,##0.00',
+      },
+      {
+        title: 'Reembolsos Solicitados (USD)',
+        value: reimbursementExpenses.reduce((acc, c) => acc + (c.totalUsd || 0), 0),
+        format: '$#,##0.00',
+      }
+    );
+  }
 
   detectedCurrencies.forEach((cur) => {
     const dataCur = currencyTotalsMap.get(cur);
     const amount = dataCur ? dataCur.totalLocal : 0;
-    kpiItems.push({
-      title: `Total en ${cur}`,
-      value: amount,
-      format: cur === 'USD' ? '$#,##0.00' : '#,##0.00',
-    });
+    if (kpiItems.length < 8) {
+      kpiItems.push({
+        title: `Total en ${cur}`,
+        value: amount,
+        format: cur === 'USD' ? '$#,##0.00' : '#,##0.00',
+      });
+    }
   });
 
   sheet.getRow(12).height = 18;
@@ -633,6 +661,7 @@ function buildExpenseDetailSheet(
     { header: 'Tipo', key: 'expenseType', width: 18, align: 'center' },
     { header: 'Empleado', key: 'employeeName', width: 22, align: 'left' },
     { header: 'Proyecto', key: 'projectName', width: 22, align: 'left' },
+    { header: 'Método de Pago', key: 'paymentMethodName', width: 22, align: 'left' },
     { header: 'Categoría', key: 'category', width: 18, align: 'left' },
     { header: 'Comercio / Proveedor', key: 'merchantName', width: 28, align: 'left' },
     { header: 'ID Fiscal (RIF/RFC/NIT)', key: 'merchantTaxId', width: 18, align: 'center' },
@@ -724,6 +753,7 @@ function buildExpenseDetailSheet(
       expenseType: item.expenseType,
       employeeName: item.employeeName,
       projectName: item.projectName,
+      paymentMethodName: item.paymentMethodName || '—',
       category: item.category,
       merchantName: item.merchantName,
       merchantTaxId: item.merchantTaxId || '—',
@@ -819,6 +849,437 @@ function buildExpenseDetailSheet(
 
   // Informational compliance notice below the AutoFilter data table
   appendDisclaimerBannerRow(sheet, 'A', 'K', totalRowNum + 2);
+}
+
+/* ─────────────────────────────────────────────────────────────
+ * Sheet 2b / Dedicated Tab: Reembolsos
+ * ───────────────────────────────────────────────────────────── */
+
+function formatReimbursementStatusLabel(
+  status: string,
+  resolutionStatus?: string | null
+): string {
+  const isParcial = resolutionStatus === 'APROBADO_PARCIAL';
+  switch (status) {
+    case 'PENDIENTE':
+    case 'REQUIERE_APROBACION_ESPECIAL':
+    case 'REVISION_DUPLICADO':
+      return 'Pendiente';
+    case 'PROCESADO':
+    case 'APROBADO':
+      return isParcial ? 'Aprobado Parcial (Procesado)' : 'Aprobado Total (Procesado)';
+    case 'TRANSFERIDO':
+      return isParcial ? 'Transferido (Parcial)' : 'Transferido';
+    case 'RECHAZADO':
+      return 'Rechazado';
+    default:
+      return status || 'Pendiente';
+  }
+}
+
+function formatReimbursementResolutionLabel(
+  status: string,
+  resolutionStatus?: string | null
+): string {
+  if (resolutionStatus === 'APROBADO_PARCIAL') return 'Aprobación Parcial';
+  if (resolutionStatus === 'APROBADO_TOTAL') return 'Aprobación Total';
+  if (resolutionStatus === 'RECHAZADO' || status === 'RECHAZADO') return 'Rechazado';
+  if (status === 'PROCESADO' || status === 'APROBADO' || status === 'TRANSFERIDO') {
+    return 'Aprobación Total';
+  }
+  return 'Pendiente de Revisión';
+}
+
+function resolveReimbursementApprovedUsd(item: ReportExpenseItem): number {
+  if (item.status === 'RECHAZADO' || item.resolutionStatus === 'RECHAZADO') {
+    return 0;
+  }
+  if (
+    item.status === 'PENDIENTE' ||
+    item.status === 'REQUIERE_APROBACION_ESPECIAL' ||
+    item.status === 'REVISION_DUPLICADO'
+  ) {
+    return 0;
+  }
+  if (
+    item.resolutionStatus === 'APROBADO_PARCIAL' &&
+    item.approvedAmountUsd != null &&
+    item.approvedAmountUsd > 0
+  ) {
+    return Number(item.approvedAmountUsd.toFixed(2));
+  }
+  return Number((item.totalUsd || 0).toFixed(2));
+}
+
+function resolveReimbursementApprovedLocal(item: ReportExpenseItem): number {
+  if (item.status === 'RECHAZADO' || item.resolutionStatus === 'RECHAZADO') {
+    return 0;
+  }
+  if (
+    item.status === 'PENDIENTE' ||
+    item.status === 'REQUIERE_APROBACION_ESPECIAL' ||
+    item.status === 'REVISION_DUPLICADO'
+  ) {
+    return 0;
+  }
+  if (
+    item.resolutionStatus === 'APROBADO_PARCIAL' &&
+    item.approvedAmountLocal != null &&
+    item.approvedAmountLocal > 0
+  ) {
+    return Number(item.approvedAmountLocal.toFixed(2));
+  }
+  return Number((item.nominalAmount || 0).toFixed(2));
+}
+
+/**
+ * @name buildReimbursementsSheet
+ * @description [Business Logic]: Builds the dedicated "Reembolsos" Excel worksheet containing
+ * executive KPI summary (requested vs. approved payout USD, pending/settled/rejected counts),
+ * fiscal disclaimer banner, and an AutoFiltered line-item table preserving full audit history.
+ */
+function buildReimbursementsSheet(
+  workbook: ExcelJS.Workbook,
+  options: {
+    companyName: string;
+    companyRif?: string | null;
+    generatedByName: string;
+    scopeLabel?: string;
+    filters: ReportFilters;
+    reimbursements: ReportExpenseItem[];
+  }
+): void {
+  const { companyName, generatedByName, scopeLabel, filters, reimbursements } = options;
+  const sheet = workbook.addWorksheet('Reembolsos', {
+    views: [{ state: 'frozen', ySplit: 12, showGridLines: true }],
+  });
+
+  const currencySet = new Set<string>();
+  reimbursements.forEach((r) => currencySet.add(r.originalCurrency));
+  const detectedCurrencies =
+    currencySet.size > 0 ? Array.from(currencySet) : ['USD'];
+
+  // Title & Subtitle
+  sheet.mergeCells('A2:L2');
+  const titleCell = sheet.getCell('A2');
+  titleCell.value = 'RENDY • REPORTE DETALLADO DE SOLICITUDES DE REEMBOLSO';
+  titleCell.font = {
+    name: 'Calibri',
+    size: 15,
+    bold: true,
+    color: { argb: COLORS.headerBg },
+  };
+  titleCell.alignment = { vertical: 'middle', horizontal: 'left' };
+  sheet.getRow(2).height = 26;
+
+  sheet.mergeCells('A3:L3');
+  const subCell = sheet.getCell('A3');
+  subCell.value = `Trazabilidad de Gastos Personales, Resoluciones Totales/Parciales y Liquidaciones (${detectedCurrencies.join(', ')})`;
+  subCell.font = {
+    name: 'Calibri',
+    size: 10,
+    italic: true,
+    color: { argb: COLORS.textMuted },
+  };
+  sheet.getRow(3).height = 18;
+
+  // Compliance Disclaimer Row
+  appendDisclaimerBannerRow(sheet, 'A', 'L', 4);
+  sheet.getRow(5).height = 8;
+
+  // Metadata rows
+  const metaPairs: [string, string, string, string][] = [
+    ['Empresa:', companyName || 'Rendy Demo', 'Generado Por:', generatedByName],
+    [
+      'Alcance / Rol:',
+      scopeLabel || 'Organización',
+      'Período:',
+      filters.dateFrom && filters.dateTo
+        ? `${filters.dateFrom} al ${filters.dateTo}`
+        : 'Histórico Completo',
+    ],
+  ];
+
+  metaPairs.forEach((pair, idx) => {
+    const rNum = 6 + idx;
+    sheet.getRow(rNum).height = 19;
+    sheet.getCell(`A${rNum}`).value = pair[0];
+    sheet.getCell(`A${rNum}`).font = {
+      name: 'Calibri',
+      size: 9,
+      bold: true,
+      color: { argb: COLORS.textMuted },
+    };
+    sheet.getCell(`B${rNum}`).value = pair[1];
+    sheet.getCell(`B${rNum}`).font = {
+      name: 'Calibri',
+      size: 10,
+      bold: true,
+      color: { argb: COLORS.textDark },
+    };
+    sheet.getCell(`D${rNum}`).value = pair[2];
+    sheet.getCell(`D${rNum}`).font = {
+      name: 'Calibri',
+      size: 9,
+      bold: true,
+      color: { argb: COLORS.textMuted },
+    };
+    sheet.getCell(`E${rNum}`).value = pair[3];
+    sheet.getCell(`E${rNum}`).font = {
+      name: 'Calibri',
+      size: 10,
+      bold: true,
+      color: { argb: COLORS.textDark },
+    };
+  });
+
+  // KPI Bar (Rows 9-10)
+  const totalSolicitadoUsd = reimbursements.reduce((acc, r) => acc + (r.totalUsd || 0), 0);
+  const totalAprobadoUsd = reimbursements.reduce(
+    (acc, r) => acc + resolveReimbursementApprovedUsd(r),
+    0
+  );
+  const pendingCount = reimbursements.filter((r) =>
+    ['PENDIENTE', 'REQUIERE_APROBACION_ESPECIAL', 'REVISION_DUPLICADO'].includes(r.status)
+  ).length;
+  const approvedOrSettledCount = reimbursements.filter((r) =>
+    ['PROCESADO', 'APROBADO', 'TRANSFERIDO'].includes(r.status)
+  ).length;
+  const partialCount = reimbursements.filter(
+    (r) => r.resolutionStatus === 'APROBADO_PARCIAL'
+  ).length;
+  const rejectedCount = reimbursements.filter((r) => r.status === 'RECHAZADO').length;
+
+  const kpis = [
+    { col: 'A', label: 'Solicitudes', val: reimbursements.length, fmt: '#,##0' },
+    { col: 'B', label: 'Total Solicitado (USD)', val: totalSolicitadoUsd, fmt: '$#,##0.00' },
+    { col: 'C', label: 'Total Aprobado (USD)', val: totalAprobadoUsd, fmt: '$#,##0.00' },
+    { col: 'D', label: 'Pendientes', val: pendingCount, fmt: '#,##0' },
+    { col: 'E', label: 'Aprobados / Pagados', val: approvedOrSettledCount, fmt: '#,##0' },
+    { col: 'F', label: 'Aprobaciones Parciales', val: partialCount, fmt: '#,##0' },
+    { col: 'G', label: 'Rechazados', val: rejectedCount, fmt: '#,##0' },
+  ];
+
+  sheet.getRow(9).height = 18;
+  sheet.getRow(10).height = 24;
+  kpis.forEach((k) => {
+    const h = sheet.getCell(`${k.col}9`);
+    h.value = k.label;
+    h.font = { name: 'Calibri', size: 8, bold: true, color: { argb: COLORS.white } };
+    h.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.summaryHeaderBg } };
+    h.alignment = { horizontal: 'center', vertical: 'middle' };
+    h.border = BORDER_THIN;
+
+    const v = sheet.getCell(`${k.col}10`);
+    v.value = k.val;
+    v.numFmt = k.fmt;
+    v.font = { name: 'Calibri', size: 10, bold: true, color: { argb: COLORS.accentGreen } };
+    v.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.accentSoftGreen } };
+    v.alignment = { horizontal: 'center', vertical: 'middle' };
+    v.border = BORDER_THIN;
+  });
+
+  // Table Headers at Row 12
+  const headerRowNum = 12;
+  const columns: {
+    header: string;
+    key: string;
+    width: number;
+    align: ExcelJS.Alignment['horizontal'];
+    format?: string;
+  }[] = [
+    { header: '#', key: 'index', width: 8, align: 'center' },
+    { header: 'Fecha Gasto', key: 'expenseDate', width: 14, align: 'center' },
+    { header: 'Solicitante', key: 'employeeName', width: 24, align: 'left' },
+    { header: 'Categoría', key: 'category', width: 18, align: 'left' },
+    { header: 'Comercio / Proveedor', key: 'merchantName', width: 26, align: 'left' },
+    { header: 'ID Fiscal (RIF/RFC/NIT)', key: 'merchantTaxId', width: 18, align: 'center' },
+    { header: 'N° Factura', key: 'invoiceNumber', width: 16, align: 'center' },
+    { header: 'Concepto', key: 'concept', width: 26, align: 'left' },
+    { header: 'Moneda Orig.', key: 'originalCurrency', width: 13, align: 'center' },
+    { header: 'Monto Solicitado Nominal', key: 'nominalAmount', width: 22, align: 'right', format: '#,##0.00' },
+    { header: 'Tasa vs USD', key: 'exchangeRate', width: 14, align: 'right', format: '#,##0.0000' },
+    { header: 'Monto Solicitado (USD)', key: 'totalUsd', width: 20, align: 'right', format: '$#,##0.00' },
+    { header: 'Estado', key: 'statusLabel', width: 24, align: 'center' },
+    { header: 'Tipo Resolución', key: 'resolutionLabel', width: 22, align: 'center' },
+    { header: 'Monto Aprobado (USD)', key: 'approvedAmountUsd', width: 20, align: 'right', format: '$#,##0.00' },
+    { header: 'Monto Aprobado Nominal', key: 'approvedAmountLocal', width: 22, align: 'right', format: '#,##0.00' },
+    { header: 'Motivo (Parcial / Rechazo)', key: 'resolutionReason', width: 38, align: 'left' },
+    { header: 'Fecha Resolución', key: 'resolvedAt', width: 16, align: 'center' },
+    { header: 'Fecha Transferencia', key: 'transferDate', width: 18, align: 'center' },
+    { header: 'Comprobante Gasto', key: 'receiptUrl', width: 18, align: 'center' },
+    { header: 'Comprobante Pago', key: 'paymentProofUrl', width: 18, align: 'center' },
+  ];
+
+  columns.forEach((col, idx) => {
+    sheet.getColumn(idx + 1).width = col.width;
+  });
+
+  const headerRow = sheet.getRow(headerRowNum);
+  headerRow.height = 26;
+  columns.forEach((col, idx) => {
+    const cell = headerRow.getCell(idx + 1);
+    cell.value = col.header;
+    cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: COLORS.white } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.headerBg } };
+    cell.alignment = { horizontal: col.align, vertical: 'middle', wrapText: false };
+    cell.border = BORDER_HEADER;
+  });
+
+  if (reimbursements.length === 0) {
+    const emptyRow = sheet.getRow(headerRowNum + 1);
+    emptyRow.height = 24;
+    sheet.mergeCells(`A${headerRowNum + 1}:I${headerRowNum + 1}`);
+    const emptyCell = sheet.getCell(`A${headerRowNum + 1}`);
+    emptyCell.value = 'No se registraron solicitudes de reembolso para los filtros seleccionados.';
+    emptyCell.font = { name: 'Calibri', size: 9, italic: true, color: { argb: COLORS.textMuted } };
+    emptyCell.alignment = { horizontal: 'left', vertical: 'middle' };
+    return;
+  }
+
+  sheet.autoFilter = {
+    from: { row: headerRowNum, column: 1 },
+    to: { row: headerRowNum + reimbursements.length, column: columns.length },
+  };
+
+  reimbursements.forEach((item, index) => {
+    const rowNumber = headerRowNum + 1 + index;
+    const isZebra = index % 2 === 1;
+    const isPartial = item.resolutionStatus === 'APROBADO_PARCIAL';
+    const isRejected = item.status === 'RECHAZADO';
+
+    const rowFill: ExcelJS.Fill = isPartial
+      ? { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.amberLeakageBg } }
+      : isZebra
+      ? { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.zebraRow } }
+      : { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.white } };
+
+    const row = sheet.getRow(rowNumber);
+    row.height = 21;
+
+    const approvedUsd = resolveReimbursementApprovedUsd(item);
+    const approvedLocal = resolveReimbursementApprovedLocal(item);
+
+    const rowData: Record<string, unknown> = {
+      index: index + 1,
+      expenseDate: item.expenseDate,
+      employeeName: item.employeeName,
+      category: item.category,
+      merchantName: item.merchantName,
+      merchantTaxId: item.merchantTaxId || '—',
+      invoiceNumber: item.invoiceNumber || '—',
+      concept: item.concept || '—',
+      originalCurrency: item.originalCurrency,
+      nominalAmount: item.nominalAmount,
+      exchangeRate: item.exchangeRate,
+      totalUsd: item.totalUsd,
+      statusLabel: formatReimbursementStatusLabel(item.status, item.resolutionStatus),
+      resolutionLabel: formatReimbursementResolutionLabel(item.status, item.resolutionStatus),
+      approvedAmountUsd: approvedUsd,
+      approvedAmountLocal: approvedLocal,
+      resolutionReason: item.resolutionReason || '—',
+      resolvedAt: item.resolvedAt ? item.resolvedAt.split('T')[0] : '—',
+      transferDate: item.transferDate ? item.transferDate.split('T')[0] : '—',
+      receiptUrl: item.receiptUrl,
+      paymentProofUrl: item.paymentProofUrl,
+    };
+
+    columns.forEach((col, colIdx) => {
+      const cell = row.getCell(colIdx + 1);
+      const val = rowData[col.key];
+
+      if (
+        (col.key === 'receiptUrl' || col.key === 'paymentProofUrl') &&
+        typeof val === 'string' &&
+        val.startsWith('http')
+      ) {
+        cell.value = {
+          text: col.key === 'paymentProofUrl' ? 'Ver Pago' : 'Ver Comprobante',
+          hyperlink: val,
+        };
+        cell.font = {
+          name: 'Calibri',
+          size: 9,
+          color: { argb: 'FF2563EB' },
+          underline: true,
+        };
+      } else {
+        cell.value = (val ?? '—') as ExcelJS.CellValue;
+        cell.font = {
+          name: 'Calibri',
+          size: 9,
+          bold:
+            (col.key === 'approvedAmountUsd' && (isPartial || approvedUsd > 0)) ||
+            (col.key === 'statusLabel' && isRejected),
+          color:
+            col.key === 'statusLabel' && isRejected
+              ? { argb: 'FFB91C1C' }
+              : isPartial && col.key === 'approvedAmountUsd'
+              ? { argb: COLORS.amberLeakageText }
+              : { argb: COLORS.textDark },
+        };
+      }
+
+      if (col.format) {
+        cell.numFmt = col.format;
+      }
+
+      cell.alignment = {
+        horizontal: col.align,
+        vertical: 'middle',
+        wrapText: col.key === 'resolutionReason',
+      };
+      cell.fill = rowFill;
+      cell.border = BORDER_THIN;
+    });
+  });
+
+  // Totals Footer Row
+  const startDataRow = headerRowNum + 1;
+  const endDataRow = headerRowNum + reimbursements.length;
+  const totalRowNum = endDataRow + 1;
+  const footerRow = sheet.getRow(totalRowNum);
+  footerRow.height = 24;
+
+  columns.forEach((_, idx) => {
+    const cell = footerRow.getCell(idx + 1);
+    cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: COLORS.textDark } };
+    cell.border = BORDER_TOTAL;
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.accentSoftGreen } };
+  });
+
+  footerRow.getCell(1).value = 'TOTALES';
+  footerRow.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' };
+
+  const requestedUsdColIdx = columns.findIndex((c) => c.key === 'totalUsd') + 1;
+  const approvedUsdColIdx = columns.findIndex((c) => c.key === 'approvedAmountUsd') + 1;
+
+  const toColLetter = (n: number) => {
+    let s = '';
+    while (n > 0) {
+      const m = (n - 1) % 26;
+      s = String.fromCharCode(65 + m) + s;
+      n = Math.floor((n - m) / 26);
+    }
+    return s;
+  };
+
+  if (requestedUsdColIdx > 0) {
+    const letter = toColLetter(requestedUsdColIdx);
+    const cell = footerRow.getCell(requestedUsdColIdx);
+    cell.value = { formula: `SUM(${letter}${startDataRow}:${letter}${endDataRow})` };
+    cell.numFmt = '$#,##0.00';
+    cell.alignment = { horizontal: 'right', vertical: 'middle' };
+  }
+
+  if (approvedUsdColIdx > 0) {
+    const letter = toColLetter(approvedUsdColIdx);
+    const cell = footerRow.getCell(approvedUsdColIdx);
+    cell.value = { formula: `SUM(${letter}${startDataRow}:${letter}${endDataRow})` };
+    cell.numFmt = '$#,##0.00';
+    cell.font = { name: 'Calibri', size: 9, bold: true, color: { argb: COLORS.accentGreen } };
+    cell.alignment = { horizontal: 'right', vertical: 'middle' };
+  }
 }
 
 /**
