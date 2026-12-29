@@ -10,7 +10,7 @@
 import React, { useTransition } from 'react';
 import { useRouter, usePathname, useSearchParams } from 'next/navigation';
 import { Clock, CheckCircle2, SendHorizontal, Wallet } from 'lucide-react';
-import type { EstadoReembolso, ReembolsosKpisResponse } from '@/lib/services/reembolsos.service';
+import type { EstadoReembolso, ReembolsosKpisResponse } from '@/lib/types/reembolsos';
 
 interface ReembolsosStatsCardsProps {
   kpis: ReembolsosKpisResponse;

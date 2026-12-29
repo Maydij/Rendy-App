@@ -23,11 +23,17 @@ import {
   ChevronRight,
   MoreVertical,
   ExternalLink,
+  Coins,
 } from 'lucide-react';
-import type { ReembolsoItem, EstadoReembolso } from '@/lib/services/reembolsos.service';
+import {
+  resolveEffectiveApprovedUsd,
+  type ReembolsoItem,
+  type EstadoReembolso,
+} from '@/lib/types/reembolsos';
 import type { Gasto } from '@/lib/types/gasto';
 import DigitalInvoice from '@/app/dashboard/gastos/digital-invoice';
 import { useEscapeClose } from '@/lib/hooks/use-escape-close';
+import { ModalAprobarParcialReembolso } from './ModalAprobarParcialReembolso';
 import { ModalRechazoReembolso } from './ModalRechazoReembolso';
 import { ModalTransferirReembolso } from './ModalTransferirReembolso';
 import {
@@ -35,6 +41,7 @@ import {
   ReembolsoInspectorPanel,
 } from './ReembolsoInspectorPanel';
 import {
+  aprobarReembolsoParcialAction,
   marcarReembolsoComoProcesadoAction,
   rechazarReembolsoAction,
   revertirEstadoReembolsoAction,
@@ -148,7 +155,8 @@ export function ReembolsosTable({
   const handleCloseModal = useCallback(() => setSelectedGasto(null), []);
   useEscapeClose(handleCloseModal, selectedGasto !== null);
 
-  // Transfer settlement & rejection modals
+  // Approval (partial), transfer settlement & rejection modals
+  const [partialApproveTarget, setPartialApproveTarget] = useState<ReembolsoItem | null>(null);
   const [transferTarget, setTransferTarget] = useState<ReembolsoItem | null>(null);
   const [rejectionTarget, setRejectionTarget] = useState<ReembolsoItem | null>(null);
 
@@ -214,7 +222,7 @@ export function ReembolsosTable({
     });
   };
 
-  const handleMarcarProcesado = (item: ReembolsoItem) => {
+  const handleAprobarTotal = (item: ReembolsoItem) => {
     closeActionMenu();
     setFeedback(null);
 
@@ -223,11 +231,39 @@ export function ReembolsosTable({
       if (result.success) {
         showFeedback(
           'success',
-          `Reembolso de ${item.comercio} marcado como PROCESADO. Notificación enviada a ${item.usuario.nombre}.`
+          `Reembolso de ${item.comercio} aprobado al 100%. Notificación enviada a ${item.usuario.nombre}.`
         );
         router.refresh();
       } else {
-        showFeedback('error', result.error || 'No se pudo actualizar el estado.');
+        showFeedback('error', result.error || 'No se pudo aprobar el reembolso.');
+      }
+    });
+  };
+
+  const handleAprobarParcialConfirm = (payload: {
+    montoAprobadoUsd: number;
+    motivo: string;
+  }) => {
+    if (!partialApproveTarget) return;
+    const target = partialApproveTarget;
+    setFeedback(null);
+
+    startTransition(async () => {
+      const result = await aprobarReembolsoParcialAction({
+        gastoId: target.id,
+        montoAprobadoUsd: payload.montoAprobadoUsd,
+        motivo: payload.motivo,
+      });
+
+      if (result.success) {
+        showFeedback(
+          'success',
+          `Reembolso de ${target.comercio} aprobado parcialmente por $${formatNumber(payload.montoAprobadoUsd, 'en-US')} USD. Motivo enviado a ${target.usuario.nombre}.`
+        );
+        setPartialApproveTarget(null);
+        router.refresh();
+      } else {
+        showFeedback('error', result.error || 'No se pudo aprobar parcialmente el reembolso.');
       }
     });
   };
@@ -303,27 +339,50 @@ export function ReembolsosTable({
   };
 
   const listUsdSum = useMemo(
-    () => data.reduce((acc, item) => acc + Number(item.monto_usd || 0), 0),
+    () =>
+      data.reduce(
+        (acc, item) =>
+          acc +
+          (item.estado === 'RECHAZADO'
+            ? Number(item.monto_usd || 0)
+            : resolveEffectiveApprovedUsd(item)),
+        0
+      ),
     [data]
   );
 
   const activeMenuItem = actionMenu ? data.find((item) => item.id === actionMenu.id) ?? null : null;
 
+  const isPendingReviewStatus = (estado: string) =>
+    estado === 'PENDIENTE' ||
+    estado === 'REQUIERE_APROBACION_ESPECIAL' ||
+    estado === 'REVISION_DUPLICADO';
+
   const renderActionMenuItems = (r: ReembolsoItem) => (
     <>
-      {r.estado === 'PENDIENTE' && (
+      {isPendingReviewStatus(r.estado) && (
         <>
           <MenuActionButton
             icon={CheckCircle2}
             color="var(--rendy-primary)"
-            label="Marcar Procesado"
-            onClick={() => handleMarcarProcesado(r)}
+            label="Aprobar Total"
+            onClick={() => handleAprobarTotal(r)}
+            disabled={isPending}
+          />
+          <MenuActionButton
+            icon={Coins}
+            color="var(--rendy-warning)"
+            label="Aprobar Parcialmente"
+            onClick={() => {
+              closeActionMenu();
+              setPartialApproveTarget(r);
+            }}
             disabled={isPending}
           />
           <MenuActionButton
             icon={XCircle}
             color="var(--rendy-danger)"
-            label="Rechazar Comprobante"
+            label="Rechazar con Motivo"
             onClick={() => {
               closeActionMenu();
               setRejectionTarget(r);
@@ -333,7 +392,7 @@ export function ReembolsosTable({
         </>
       )}
 
-      {r.estado === 'PROCESADO' && (
+      {(r.estado === 'PROCESADO' || r.estado === 'APROBADO') && (
         <>
           <MenuActionButton
             icon={SendHorizontal}
@@ -355,7 +414,7 @@ export function ReembolsosTable({
           <MenuActionButton
             icon={XCircle}
             color="var(--rendy-danger)"
-            label="Rechazar Comprobante"
+            label="Rechazar con Motivo"
             onClick={() => {
               closeActionMenu();
               setRejectionTarget(r);
@@ -385,15 +444,28 @@ export function ReembolsosTable({
         />
       )}
 
-      {!['PENDIENTE', 'PROCESADO', 'TRANSFERIDO', 'RECHAZADO'].includes(r.estado) && (
-        <MenuActionButton
-          icon={CheckCircle2}
-          color="var(--rendy-primary)"
-          label="Validar como Procesado"
-          onClick={() => handleMarcarProcesado(r)}
-          disabled={isPending}
-        />
-      )}
+      {!isPendingReviewStatus(r.estado) &&
+        !['PROCESADO', 'APROBADO', 'TRANSFERIDO', 'RECHAZADO'].includes(r.estado) && (
+          <>
+            <MenuActionButton
+              icon={CheckCircle2}
+              color="var(--rendy-primary)"
+              label="Aprobar Total"
+              onClick={() => handleAprobarTotal(r)}
+              disabled={isPending}
+            />
+            <MenuActionButton
+              icon={Coins}
+              color="var(--rendy-warning)"
+              label="Aprobar Parcialmente"
+              onClick={() => {
+                closeActionMenu();
+                setPartialApproveTarget(r);
+              }}
+              disabled={isPending}
+            />
+          </>
+        )}
     </>
   );
 
@@ -517,7 +589,10 @@ export function ReembolsosTable({
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <InspectorStatusPill estado={r.estado} />
+                      <InspectorStatusPill
+                        estado={r.estado}
+                        estadoResolucion={r.estado_resolucion}
+                      />
                       {!isEmployee && (
                         <button
                           type="button"
@@ -551,18 +626,33 @@ export function ReembolsosTable({
 
                     <div className="flex items-center gap-3 flex-wrap sm:flex-nowrap shrink-0 ml-auto">
                       <div className="flex flex-col text-right">
-                        <span className="text-sm font-bold text-secondary font-mono whitespace-nowrap">
-                          {r.moneda === 'VES'
-                            ? `${formatNumber(r.monto_ves || r.monto)} Bs`
-                            : r.moneda === 'USD'
-                            ? `$${formatNumber(r.monto, 'en-US')} USD`
-                            : `${formatNumber(r.monto)} ${r.moneda}`}
-                        </span>
-                        {r.moneda !== 'USD' && (
-                          <span className="text-[10px] text-on-surface-variant font-mono whitespace-nowrap">
-                            ~${formatNumber(r.monto_usd, 'en-US')} USD
-                            {r.tasa_cambio ? ` · Tasa: ${formatNumber(r.tasa_cambio)}` : ''}
-                          </span>
+                        {r.estado_resolucion === 'APROBADO_PARCIAL' &&
+                        r.monto_aprobado_usd != null ? (
+                          <>
+                            <span className="text-sm font-bold text-tertiary-fixed-dim font-mono whitespace-nowrap">
+                              Aprobado: ${formatNumber(r.monto_aprobado_usd, 'en-US')} USD
+                            </span>
+                            <span className="text-[10px] text-on-surface-variant font-mono whitespace-nowrap line-through">
+                              Solicitado: ${formatNumber(r.monto_usd, 'en-US')} USD
+                              {r.moneda !== 'USD' ? ` (${formatNumber(r.monto)} ${r.moneda})` : ''}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="text-sm font-bold text-secondary font-mono whitespace-nowrap">
+                              {r.moneda === 'VES'
+                                ? `${formatNumber(r.monto_ves || r.monto)} Bs`
+                                : r.moneda === 'USD'
+                                ? `$${formatNumber(r.monto, 'en-US')} USD`
+                                : `${formatNumber(r.monto)} ${r.moneda}`}
+                            </span>
+                            {r.moneda !== 'USD' && (
+                              <span className="text-[10px] text-on-surface-variant font-mono whitespace-nowrap">
+                                ~${formatNumber(r.monto_usd, 'en-US')} USD
+                                {r.tasa_cambio ? ` · Tasa: ${formatNumber(r.tasa_cambio)}` : ''}
+                              </span>
+                            )}
+                          </>
                         )}
                       </div>
 
@@ -601,6 +691,27 @@ export function ReembolsosTable({
                       </div>
                     </div>
                   </div>
+
+                  {/* Resolution Reason Strip (visible for employees & admins on partial approval or rejection) */}
+                  {(r.estado_resolucion === 'APROBADO_PARCIAL' || r.estado === 'RECHAZADO') &&
+                    (r.motivo_resolucion || r.comentario_rechazo) && (
+                      <div
+                        className={`px-3 py-2 rounded-xl text-[11px] leading-snug ${
+                          r.estado === 'RECHAZADO'
+                            ? 'bg-error-container/15 text-error'
+                            : 'bg-tertiary-container/12 text-tertiary-fixed-dim'
+                        }`}
+                      >
+                        <span className="font-bold">
+                          {r.estado === 'RECHAZADO'
+                            ? 'Motivo del rechazo: '
+                            : 'Motivo aprobación parcial: '}
+                        </span>
+                        <span className="text-on-surface/90">
+                          {r.motivo_resolucion || r.comentario_rechazo}
+                        </span>
+                      </div>
+                    )}
                 </div>
               );
             })
@@ -657,7 +768,8 @@ export function ReembolsosTable({
           isEmployee={isEmployee}
           isPending={isPending}
           onOpenInvoiceModal={(item) => setSelectedGasto(mapReembolsoToGasto(item))}
-          onMarcarProcesado={handleMarcarProcesado}
+          onAprobarTotal={handleAprobarTotal}
+          onOpenPartialModal={setPartialApproveTarget}
           onOpenTransferModal={setTransferTarget}
           onOpenRejectionModal={setRejectionTarget}
           onRevertirEstado={handleRevertirEstado}
@@ -670,6 +782,14 @@ export function ReembolsosTable({
       {selectedGasto && (
         <DigitalInvoice gasto={selectedGasto} onClose={handleCloseModal} />
       )}
+
+      {/* Partial Approval Modal (Amount + Mandatory Reason) */}
+      <ModalAprobarParcialReembolso
+        item={partialApproveTarget}
+        isPending={isPending}
+        onClose={() => setPartialApproveTarget(null)}
+        onConfirm={handleAprobarParcialConfirm}
+      />
 
       {/* Transfer Settlement Modal (File Upload to Storage) */}
       <ModalTransferirReembolso

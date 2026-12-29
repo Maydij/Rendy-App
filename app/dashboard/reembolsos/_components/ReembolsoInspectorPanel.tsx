@@ -11,6 +11,7 @@ import React from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  Coins,
   Copy,
   ExternalLink,
   Landmark,
@@ -25,14 +26,19 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import type { EstadoReembolso, ReembolsoItem } from '@/lib/services/reembolsos.service';
+import {
+  resolveEffectiveApprovedUsd,
+  type EstadoReembolso,
+  type ReembolsoItem,
+} from '@/lib/types/reembolsos';
 
 interface ReembolsoInspectorPanelProps {
   selectedItem: ReembolsoItem | null;
   isEmployee: boolean;
   isPending: boolean;
   onOpenInvoiceModal: (item: ReembolsoItem) => void;
-  onMarcarProcesado: (item: ReembolsoItem) => void;
+  onAprobarTotal: (item: ReembolsoItem) => void;
+  onOpenPartialModal: (item: ReembolsoItem) => void;
   onOpenTransferModal: (item: ReembolsoItem) => void;
   onOpenRejectionModal: (item: ReembolsoItem) => void;
   onRevertirEstado: (item: ReembolsoItem, nuevoEstado: EstadoReembolso) => void;
@@ -57,7 +63,15 @@ function formatNominalDisplay(item: ReembolsoItem): string {
   return `${formatNum(item.monto)} ${item.moneda}`;
 }
 
-export function InspectorStatusPill({ estado }: { estado: string }) {
+export function InspectorStatusPill({
+  estado,
+  estadoResolucion,
+}: {
+  estado: string;
+  estadoResolucion?: string | null;
+}) {
+  const isParcial = estadoResolucion === 'APROBADO_PARCIAL';
+
   switch (estado) {
     case 'PENDIENTE':
     case 'REQUIERE_APROBACION_ESPECIAL':
@@ -71,16 +85,26 @@ export function InspectorStatusPill({ estado }: { estado: string }) {
     case 'PROCESADO':
     case 'APROBADO':
       return (
-        <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-primary-container/20 text-primary inline-flex items-center gap-1.5 shrink-0">
-          <span className="w-1.5 h-1.5 rounded-full bg-primary-container" />
-          Procesado
+        <span
+          className={`px-2.5 py-1 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 shrink-0 ${
+            isParcial
+              ? 'bg-tertiary-container/20 text-tertiary-fixed-dim'
+              : 'bg-primary-container/20 text-primary'
+          }`}
+        >
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              isParcial ? 'bg-tertiary-fixed-dim' : 'bg-primary-container'
+            }`}
+          />
+          {isParcial ? 'Aprobado Parcial' : 'Aprobado Total'}
         </span>
       );
     case 'TRANSFERIDO':
       return (
         <span className="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-secondary/20 text-secondary inline-flex items-center gap-1.5 shrink-0">
           <span className="w-1.5 h-1.5 rounded-full bg-secondary" />
-          Transferido
+          {isParcial ? 'Transferido (Parcial)' : 'Transferido'}
         </span>
       );
     case 'RECHAZADO':
@@ -104,7 +128,8 @@ export function ReembolsoInspectorPanel({
   isEmployee,
   isPending,
   onOpenInvoiceModal,
-  onMarcarProcesado,
+  onAprobarTotal,
+  onOpenPartialModal,
   onOpenTransferModal,
   onOpenRejectionModal,
   onRevertirEstado,
@@ -141,6 +166,9 @@ export function ReembolsoInspectorPanel({
     selectedItem.estado === 'PROCESADO' || selectedItem.estado === 'APROBADO';
   const isTransferido = selectedItem.estado === 'TRANSFERIDO';
   const isRechazado = selectedItem.estado === 'RECHAZADO';
+  const isAprobacionParcial = selectedItem.estado_resolucion === 'APROBADO_PARCIAL';
+  const effectiveApprovedUsd = resolveEffectiveApprovedUsd(selectedItem);
+  const resolvedReason = selectedItem.motivo_resolucion || selectedItem.comentario_rechazo;
 
   return (
     <div
@@ -175,7 +203,10 @@ export function ReembolsoInspectorPanel({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <InspectorStatusPill estado={selectedItem.estado} />
+            <InspectorStatusPill
+              estado={selectedItem.estado}
+              estadoResolucion={selectedItem.estado_resolucion}
+            />
             <button
               type="button"
               onClick={() => onCopyText(selectedItem.id, 'ID de reembolso')}
@@ -214,17 +245,36 @@ export function ReembolsoInspectorPanel({
         <div className="p-4 rounded-xl bg-surface-container-lowest flex flex-col gap-1.5 relative overflow-hidden">
           <div className="absolute -right-4 -bottom-4 w-20 h-20 rounded-full bg-primary-container/10 blur-xl pointer-events-none" />
           <span className="text-[11px] uppercase tracking-wider text-on-surface-variant font-semibold">
-            Monto Neto a Reembolsar
+            {isAprobacionParcial
+              ? 'Monto Aprobado a Reembolsar (Parcial)'
+              : isRechazado
+              ? 'Monto Solicitado (Rechazado)'
+              : 'Monto Neto a Reembolsar'}
           </span>
-          <div className="flex items-baseline gap-2">
-            <span className="text-3xl leading-none text-primary font-extrabold tracking-tight font-mono">
-              ${formatNum(selectedItem.monto_usd, 'en-US')}
+          <div className="flex items-baseline gap-2 flex-wrap">
+            <span
+              className={`text-3xl leading-none font-extrabold tracking-tight font-mono ${
+                isRechazado
+                  ? 'text-error line-through opacity-80'
+                  : isAprobacionParcial
+                  ? 'text-tertiary-fixed-dim'
+                  : 'text-primary'
+              }`}
+            >
+              ${formatNum(isRechazado ? selectedItem.monto_usd : effectiveApprovedUsd, 'en-US')}
             </span>
             <span className="text-xs text-primary/80 font-bold">USD</span>
+            {isAprobacionParcial && (
+              <span className="text-xs text-on-surface-variant font-mono line-through ml-1">
+                de ${formatNum(selectedItem.monto_usd, 'en-US')} USD solicitado
+              </span>
+            )}
           </div>
           <div className="flex items-center justify-between gap-2 text-[11px] text-on-surface-variant pt-2 border-t border-surface-container-highest/20 flex-wrap">
             <span className="font-semibold text-secondary font-mono">
-              {formatNominalDisplay(selectedItem)}
+              {isAprobacionParcial && selectedItem.moneda !== 'USD' && selectedItem.monto_aprobado_original != null
+                ? `Aprobado: ${formatNum(selectedItem.monto_aprobado_original)} ${selectedItem.moneda} · Solicitado: ${formatNominalDisplay(selectedItem)}`
+                : formatNominalDisplay(selectedItem)}
             </span>
             {selectedItem.moneda !== 'USD' && selectedItem.tasa_cambio ? (
               <span>
@@ -401,14 +451,30 @@ export function ReembolsoInspectorPanel({
           </div>
         )}
 
-        {/* Rejection Comment Alert */}
-        {isRechazado && selectedItem.comentario_rechazo && (
-          <div className="p-3 rounded-xl bg-error-container/20 flex items-start gap-2.5">
+        {/* Partial Approval Policy Reason Banner (visible to both Admin & Employee) */}
+        {isAprobacionParcial && (
+          <div className="p-3.5 rounded-xl bg-tertiary-container/15 flex items-start gap-2.5">
+            <Coins className="w-4 h-4 text-tertiary-fixed-dim shrink-0 mt-0.5" />
+            <div className="flex flex-col min-w-0">
+              <span className="text-xs font-bold text-tertiary-fixed-dim">
+                Aprobación Parcial (${formatNum(effectiveApprovedUsd, 'en-US')} USD de $
+                {formatNum(selectedItem.monto_usd, 'en-US')} USD solicitados)
+              </span>
+              <span className="text-[11px] text-on-surface mt-1 leading-relaxed">
+                {resolvedReason || 'Ajuste aplicado conforme a las políticas de reembolso vigentes.'}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Rejection Comment Alert (visible to both Admin & Employee) */}
+        {isRechazado && resolvedReason && (
+          <div className="p-3.5 rounded-xl bg-error-container/20 flex items-start gap-2.5">
             <XCircle className="w-4 h-4 text-error shrink-0 mt-0.5" />
             <div className="flex flex-col min-w-0">
               <span className="text-xs font-bold text-error">Motivo del Rechazo</span>
-              <span className="text-[11px] text-on-surface-variant mt-0.5">
-                {selectedItem.comentario_rechazo}
+              <span className="text-[11px] text-on-surface mt-1 leading-relaxed">
+                {resolvedReason}
               </span>
             </div>
           </div>
@@ -464,7 +530,9 @@ export function ReembolsoInspectorPanel({
                     ? 'Pendiente de auditoría por Tesorería'
                     : isRechazado
                     ? 'Comprobante invalidado en revisión'
-                    : 'Validado y listo para dispersión'}
+                    : isAprobacionParcial
+                    ? `Aprobado parcialmente ($${formatNum(effectiveApprovedUsd, 'en-US')} de $${formatNum(selectedItem.monto_usd, 'en-US')} USD)`
+                    : 'Validado al 100% y listo para dispersión'}
                 </span>
               </div>
               <span
@@ -473,10 +541,18 @@ export function ReembolsoInspectorPanel({
                     ? 'text-tertiary-fixed-dim'
                     : isRechazado
                     ? 'text-error'
+                    : isAprobacionParcial
+                    ? 'text-tertiary-fixed-dim'
                     : 'text-primary'
                 }`}
               >
-                {isPendiente ? 'En espera' : isRechazado ? 'Rechazado' : 'Aprobado'}
+                {isPendiente
+                  ? 'En espera'
+                  : isRechazado
+                  ? 'Rechazado'
+                  : isAprobacionParcial
+                  ? 'Parcial'
+                  : 'Total'}
               </span>
             </div>
 
@@ -538,21 +614,32 @@ export function ReembolsoInspectorPanel({
                 <button
                   type="button"
                   disabled={isPending}
-                  onClick={() => onMarcarProcesado(selectedItem)}
+                  onClick={() => onAprobarTotal(selectedItem)}
                   className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-primary-container hover:bg-primary-fixed text-on-primary-container text-xs sm:text-sm font-bold shadow-[0_0_24px_rgba(0,229,153,0.3)] transition-all active:scale-[0.98] disabled:opacity-50 cursor-pointer"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>Marcar como Procesado (Aprobar)</span>
+                  <span>Aprobar Total</span>
                 </button>
-                <button
-                  type="button"
-                  disabled={isPending}
-                  onClick={() => onOpenRejectionModal(selectedItem)}
-                  className="w-full flex items-center justify-center gap-2 py-2 px-4 rounded-xl bg-surface-container-high hover:bg-error-container/25 text-on-surface-variant hover:text-error text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                  <span>Rechazar Comprobante</span>
-                </button>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={isPending}
+                    onClick={() => onOpenPartialModal(selectedItem)}
+                    className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-tertiary-container/20 hover:bg-tertiary-container/30 text-tertiary-fixed-dim text-xs font-bold transition-all disabled:opacity-50 cursor-pointer"
+                  >
+                    <Coins className="w-3.5 h-3.5" />
+                    <span>Aprobar Parcialmente</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isPending}
+                    onClick={() => onOpenRejectionModal(selectedItem)}
+                    className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-surface-container-high hover:bg-error-container/25 text-on-surface-variant hover:text-error text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                    <span>Rechazar</span>
+                  </button>
+                </div>
               </>
             )}
 
@@ -615,15 +702,26 @@ export function ReembolsoInspectorPanel({
             )}
 
             {!isPendiente && !isProcesado && !isTransferido && !isRechazado && (
-              <button
-                type="button"
-                disabled={isPending}
-                onClick={() => onMarcarProcesado(selectedItem)}
-                className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-primary-container hover:bg-primary-fixed text-on-primary-container text-xs font-bold transition-all disabled:opacity-50 cursor-pointer"
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Validar como Procesado</span>
-              </button>
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  disabled={isPending}
+                  onClick={() => onAprobarTotal(selectedItem)}
+                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-primary-container hover:bg-primary-fixed text-on-primary-container text-xs font-bold transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Aprobar Total</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isPending}
+                  onClick={() => onOpenPartialModal(selectedItem)}
+                  className="w-full flex items-center justify-center gap-2 py-2 px-4 rounded-xl bg-tertiary-container/20 hover:bg-tertiary-container/30 text-tertiary-fixed-dim text-xs font-bold transition-all disabled:opacity-50 cursor-pointer"
+                >
+                  <Coins className="w-3.5 h-3.5" />
+                  <span>Aprobar Parcialmente</span>
+                </button>
+              </div>
             )}
           </div>
         )}

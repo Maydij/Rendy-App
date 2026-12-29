@@ -43,8 +43,10 @@ export function ModalRechazoReembolso({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!motivo.trim()) {
-      setErrorMsg('Por favor especifica el motivo del rechazo para informar al empleado.');
+    if (motivo.trim().length < 3) {
+      setErrorMsg(
+        'Por favor especifica un motivo claro del rechazo (mínimo 3 caracteres) para informar al empleado.'
+      );
       return;
     }
     setErrorMsg(null);
