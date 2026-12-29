@@ -10,7 +10,10 @@
 import React, { useState, useRef, useCallback } from 'react';
 import { SendHorizontal, Upload, X, FileText, CheckCircle2, AlertCircle } from 'lucide-react';
 import { useEscapeClose } from '@/lib/hooks/use-escape-close';
-import type { ReembolsoItem } from '@/lib/services/reembolsos.service';
+import {
+  resolveEffectiveApprovedUsd,
+  type ReembolsoItem,
+} from '@/lib/types/reembolsos';
 import { subirComprobanteYTransferirAction } from '../actions';
 
 interface ModalTransferirReembolsoProps {
@@ -210,14 +213,30 @@ export function ModalTransferirReembolso({
               <strong style={{ fontSize: '13px', color: 'var(--text-primary)' }}>{item.comercio}</strong>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Monto a Liquidar:</span>
+              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                {item.estado_resolucion === 'APROBADO_PARCIAL'
+                  ? 'Monto Aprobado a Liquidar:'
+                  : 'Monto a Liquidar:'}
+              </span>
               <div style={{ textAlign: 'right' }}>
                 <span style={{ fontSize: '15px', fontWeight: 700, color: 'var(--rendy-accent)' }}>
-                  ${formatNumber(item.monto_usd)} USD
+                  ${formatNumber(resolveEffectiveApprovedUsd(item))} USD
                 </span>
+                {item.estado_resolucion === 'APROBADO_PARCIAL' && (
+                  <div style={{ fontSize: '11px', color: 'var(--rendy-warning)' }}>
+                    Parcial (Solicitado: ${formatNumber(item.monto_usd)} USD)
+                  </div>
+                )}
                 {item.moneda !== 'USD' && (
                   <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                    ({formatNumber(item.monto)} {item.moneda})
+                    (
+                    {formatNumber(
+                      item.estado_resolucion === 'APROBADO_PARCIAL' &&
+                        item.monto_aprobado_original != null
+                        ? item.monto_aprobado_original
+                        : item.monto
+                    )}{' '}
+                    {item.moneda})
                   </div>
                 )}
               </div>

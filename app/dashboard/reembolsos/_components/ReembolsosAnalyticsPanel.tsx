@@ -16,7 +16,7 @@ import {
   Receipt,
   Tag,
 } from 'lucide-react';
-import type { ReembolsosKpisResponse } from '@/lib/services/reembolsos.service';
+import type { ReembolsosKpisResponse } from '@/lib/types/reembolsos';
 
 interface ReembolsosAnalyticsPanelProps {
   kpis: ReembolsosKpisResponse;

@@ -115,6 +115,12 @@ export type Database = {
     estado: 'PENDIENTE' | 'APROBADO' | 'RECHAZADO' | 'REVISION_DUPLICADO' | 'REQUIERE_APROBACION_ESPECIAL' | 'PROCESADO' | 'TRANSFERIDO';
     actualizado_en?: string;
     comentario_rechazo: string | null;
+    estado_resolucion?: 'APROBADO_TOTAL' | 'APROBADO_PARCIAL' | 'RECHAZADO' | null;
+    monto_aprobado_usd?: number | null;
+    monto_aprobado_original?: number | null;
+    motivo_resolucion?: string | null;
+    resuelto_por?: string | null;
+    resuelto_en?: string | null;
     datos_ocr: Record<string, unknown> | null;
     creado_en: string;
     // Anti-Fraud fiscal dedup fields (Sprint 2)

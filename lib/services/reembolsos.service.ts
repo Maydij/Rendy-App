@@ -7,144 +7,62 @@
 
 import { supabaseServer } from '@/lib/supabase-server';
 import { getExchangeRates, convertAmount, normalizeMoneda } from '@/lib/currency';
+import {
+  resolveEffectiveApprovedUsd,
+  type EmpleadoOption,
+  type EstadoReembolso,
+  type EstadoResolucionReembolso,
+  type FiltrosReembolso,
+  type ReembolsoCategoryBreakdown,
+  type ReembolsoCurrencyBreakdown,
+  type ReembolsoItem,
+  type ReembolsoUsuario,
+  type ReembolsosKpisResponse,
+  type ReembolsosPaginadosResponse,
+} from '@/lib/types/reembolsos';
 
-/* ─────────────────────────────────────────────────────────────
- * Types & Interfaces
- * ───────────────────────────────────────────────────────────── */
+export {
+  resolveEffectiveApprovedUsd,
+  type EmpleadoOption,
+  type EstadoReembolso,
+  type EstadoResolucionReembolso,
+  type FiltrosReembolso,
+  type ReembolsoCategoryBreakdown,
+  type ReembolsoCurrencyBreakdown,
+  type ReembolsoItem,
+  type ReembolsoUsuario,
+  type ReembolsosKpisResponse,
+  type ReembolsosPaginadosResponse,
+};
 
-export type EstadoReembolso = 'PENDIENTE' | 'PROCESADO' | 'TRANSFERIDO' | 'RECHAZADO';
-
-export interface FiltrosReembolso {
-  empleadoId?: string;
-  estado?: EstadoReembolso | 'TODOS';
-  moneda?: string;
-  fechaDesde?: string;
-  fechaHasta?: string;
-  busqueda?: string;
-  page?: number;
-  pageSize?: number;
-}
-
-export interface ReembolsoUsuario {
-  id: string;
-  nombre: string;
-  email: string | null;
-  telefono_whatsapp: string;
-}
-
-export interface ReembolsoItem {
-  id: string;
-  fecha_gasto: string;
-  creado_en?: string;
-  comercio: string;
-  rif_comercio: string | null;
-  numero_factura: string | null;
-  categoria: string;
-  concepto: string | null;
-  monto: number;
-  moneda: string;
-  monto_usd: number;
-  monto_ves: number;
-  tasa_cambio: number | null;
-  origen_tasa: string | null;
-  base_imponible_ves: number | null;
-  iva_ves: number | null;
-  exento_ves: number | null;
-  igtf_ves: number | null;
-  estado: EstadoReembolso | string;
-  comentario_rechazo: string | null;
-  url_comprobante: string | null;
-  url_comprobante_pago?: string | null;
-  fecha_transferencia?: string | null;
-  transferido_por?: string | null;
-  datos_ocr: Record<string, unknown> | null;
-  requiere_revision_fiscal: boolean;
-  usuario: ReembolsoUsuario;
-
-  // ── Multi-Jurisdiction Adaptive E-Receipt Fields ──
-  pais_gasto?: string | null;
-  estado_region?: string | null;
-  ciudad?: string | null;
-  codigo_postal?: string | null;
-  tiene_sales_tax?: boolean | null;
-  subtotal_usd?: number | null;
-  sales_tax_usd?: number | null;
-  propina_usd?: number | null;
-  nombre_impuesto_local?: string | null;
-  tasa_impuesto_aplicada?: number | null;
-  impuesto_local_monto?: number | null;
-  subtotal_local?: number | null;
-  folio_fiscal_uuid?: string | null;
-  tiene_validez_fiscal?: boolean | null;
-  tipo_documento?: string | null;
-}
-
-export interface ReembolsosPaginadosResponse {
-  reembolsos: ReembolsoItem[];
-  totalCount: number;
-  totalPages: number;
-  currentPage: number;
-  pageSize: number;
-}
-
-export interface ReembolsoCurrencyBreakdown {
-  currency: string;
-  nominalTotal: number;
-  usdTotal: number;
-  percent: number;
-  count: number;
-}
-
-export interface ReembolsoCategoryBreakdown {
-  category: string;
-  usdTotal: number;
-  percent: number;
-  count: number;
-}
-
-export interface ReembolsosKpisResponse {
-  totalCount: number;
-  totalMontoUsd: number;
-  pendientesCount: number;
-  pendientesMontoUsd: number;
-  procesadosCount: number;
-  procesadosMontoUsd: number;
-  transferidosCount: number;
-  transferidosMontoUsd: number;
-  rechazadosCount: number;
-  rechazadosMontoUsd: number;
-  bcvRate: number;
-  currencyBreakdown: ReembolsoCurrencyBreakdown[];
-  categoryBreakdown: ReembolsoCategoryBreakdown[];
-}
-
-export interface EmpleadoOption {
-  id: string;
-  nombre: string;
-  email: string | null;
+function isMissingResolutionColumnsError(err: { code?: string | null; message?: string | null } | null): boolean {
+  if (!err) return false;
+  const code = err.code ?? '';
+  const msg = err.message ?? '';
+  return (
+    code === 'PGRST204' ||
+    code === '42703' ||
+    msg.includes('estado_resolucion') ||
+    msg.includes('monto_aprobado_usd') ||
+    msg.includes('motivo_resolucion') ||
+    msg.includes('schema cache')
+  );
 }
 
 /* ─────────────────────────────────────────────────────────────
  * Query Methods
  * ───────────────────────────────────────────────────────────── */
 
-/**
- * @name obtenerReembolsosPaginados
- * @description [Business Logic]: Retrieves a paginated list of personal reimbursement expenses
- * for the given organization, filtered by employee, status, date range, and merchant search term.
- */
-export async function obtenerReembolsosPaginados(
-  empresaId: string,
-  filtros: FiltrosReembolso = {}
-): Promise<ReembolsosPaginadosResponse> {
-  const page = Math.max(1, filtros.page || 1);
-  const pageSize = Math.max(1, Math.min(100, filtros.pageSize || 15));
-  const offset = (page - 1) * pageSize;
+const REEMBOLSO_RESOLUTION_SELECT = `
+      estado_resolucion,
+      monto_aprobado_usd,
+      monto_aprobado_original,
+      motivo_resolucion,
+      resuelto_por,
+      resuelto_en,
+`;
 
-  let query = supabaseServer
-    .from('gastos')
-    .select(
-      `
+const REEMBOLSO_BASE_COLUMNS = `
       id,
       usuario_id,
       comercio,
@@ -186,60 +104,81 @@ export async function obtenerReembolsosPaginados(
         email,
         telefono_whatsapp
       )
-    `,
-      { count: 'exact' }
-    )
-    .eq('empresa_id', empresaId)
-    .eq('es_reembolso', true);
+`;
 
-  if (filtros.empleadoId && filtros.empleadoId !== 'TODOS') {
-    query = query.eq('usuario_id', filtros.empleadoId);
-  }
+/**
+ * @name obtenerReembolsosPaginados
+ * @description [Business Logic]: Retrieves a paginated list of personal reimbursement expenses
+ * for the given organization, filtered by employee, status, date range, and merchant search term.
+ */
+export async function obtenerReembolsosPaginados(
+  empresaId: string,
+  filtros: FiltrosReembolso = {}
+): Promise<ReembolsosPaginadosResponse> {
+  const page = Math.max(1, filtros.page || 1);
+  const pageSize = Math.max(1, Math.min(100, filtros.pageSize || 15));
+  const offset = (page - 1) * pageSize;
 
-  if (filtros.estado && filtros.estado !== 'TODOS') {
-    query = query.eq('estado', filtros.estado);
-  }
+  const buildPaginatedQuery = (selectClause: string) => {
+    let query = supabaseServer
+      .from('gastos')
+      .select(selectClause, { count: 'exact' })
+      .eq('empresa_id', empresaId)
+      .eq('es_reembolso', true);
 
-  if (filtros.moneda && filtros.moneda !== 'TODOS') {
-    const curUpper = filtros.moneda.toUpperCase();
-    if (curUpper === 'VES') {
-      query = query.in('moneda', ['VES', 'BS', 'Bs', 'Bs.', 'bs', 'VED', 'BOLIVARES']);
-    } else if (curUpper === 'USD') {
-      query = query.in('moneda', ['USD', 'usd', '$', 'US$']);
-    } else if (curUpper === 'MXN') {
-      query = query.in('moneda', ['MXN', 'mxn', 'MX$']);
-    } else if (curUpper === 'EUR') {
-      query = query.in('moneda', ['EUR', 'eur', '€']);
-    } else {
-      query = query.eq('moneda', curUpper);
+    if (filtros.empleadoId && filtros.empleadoId !== 'TODOS') {
+      query = query.eq('usuario_id', filtros.empleadoId);
     }
-  }
 
-  if (filtros.fechaDesde) {
-    query = query.gte('fecha_gasto', filtros.fechaDesde);
-  }
+    if (filtros.estado && filtros.estado !== 'TODOS') {
+      query = query.eq('estado', filtros.estado);
+    }
 
-  if (filtros.fechaHasta) {
-    query = query.lte('fecha_gasto', filtros.fechaHasta);
-  }
+    if (filtros.moneda && filtros.moneda !== 'TODOS') {
+      const curUpper = filtros.moneda.toUpperCase();
+      if (curUpper === 'VES') {
+        query = query.in('moneda', ['VES', 'BS', 'Bs', 'Bs.', 'bs', 'VED', 'BOLIVARES']);
+      } else if (curUpper === 'USD') {
+        query = query.in('moneda', ['USD', 'usd', '$', 'US$']);
+      } else if (curUpper === 'MXN') {
+        query = query.in('moneda', ['MXN', 'mxn', 'MX$']);
+      } else if (curUpper === 'EUR') {
+        query = query.in('moneda', ['EUR', 'eur', '€']);
+      } else {
+        query = query.eq('moneda', curUpper);
+      }
+    }
 
-  if (filtros.busqueda && filtros.busqueda.trim()) {
-    const term = filtros.busqueda.trim();
-    query = query.or(
-      `comercio.ilike.%${term}%,numero_factura.ilike.%${term}%,rif_comercio.ilike.%${term}%`
-    );
-  }
+    if (filtros.fechaDesde) {
+      query = query.gte('fecha_gasto', filtros.fechaDesde);
+    }
 
-  query = query
-    .order('fecha_gasto', { ascending: false })
-    .order('creado_en', { ascending: false })
-    .range(offset, offset + pageSize - 1);
+    if (filtros.fechaHasta) {
+      query = query.lte('fecha_gasto', filtros.fechaHasta);
+    }
+
+    if (filtros.busqueda && filtros.busqueda.trim()) {
+      const term = filtros.busqueda.trim();
+      query = query.or(
+        `comercio.ilike.%${term}%,numero_factura.ilike.%${term}%,rif_comercio.ilike.%${term}%`
+      );
+    }
+
+    return query
+      .order('fecha_gasto', { ascending: false })
+      .order('creado_en', { ascending: false })
+      .range(offset, offset + pageSize - 1);
+  };
 
   // Parallel fetch: data and live exchange rates for accurate USD parity
-  const [queryResult, rates] = await Promise.all([
-    query,
+  let [queryResult, rates] = await Promise.all([
+    buildPaginatedQuery(`${REEMBOLSO_RESOLUTION_SELECT}${REEMBOLSO_BASE_COLUMNS}`),
     getExchangeRates(),
   ]);
+
+  if (queryResult.error && isMissingResolutionColumnsError(queryResult.error)) {
+    queryResult = await buildPaginatedQuery(REEMBOLSO_BASE_COLUMNS);
+  }
 
   const { data, count, error } = queryResult;
 
@@ -275,6 +214,12 @@ export async function obtenerReembolsosPaginados(
     concepto: string | null;
     estado: string;
     comentario_rechazo: string | null;
+    estado_resolucion?: string | null;
+    monto_aprobado_usd?: number | null;
+    monto_aprobado_original?: number | null;
+    motivo_resolucion?: string | null;
+    resuelto_por?: string | null;
+    resuelto_en?: string | null;
     url_comprobante: string | null;
     url_comprobante_pago: string | null;
     fecha_transferencia: string | null;
@@ -363,6 +308,15 @@ export async function obtenerReembolsosPaginados(
       igtf_ves: r.igtf_ves != null ? Number(r.igtf_ves) : null,
       estado: r.estado,
       comentario_rechazo: r.comentario_rechazo || null,
+      estado_resolucion:
+        (r.estado_resolucion as EstadoResolucionReembolso | null | undefined) ?? null,
+      monto_aprobado_usd:
+        r.monto_aprobado_usd != null ? Number(r.monto_aprobado_usd) : null,
+      monto_aprobado_original:
+        r.monto_aprobado_original != null ? Number(r.monto_aprobado_original) : null,
+      motivo_resolucion: r.motivo_resolucion || r.comentario_rechazo || null,
+      resuelto_por: r.resuelto_por || null,
+      resuelto_en: r.resuelto_en || null,
       url_comprobante: r.url_comprobante || null,
       url_comprobante_pago: r.url_comprobante_pago || null,
       fecha_transferencia: r.fecha_transferencia || null,
@@ -444,22 +398,48 @@ export async function obtenerKpisReembolsos(
   empresaId: string,
   empleadoId?: string
 ): Promise<ReembolsosKpisResponse> {
-  let query = supabaseServer
-    .from('gastos')
-    .select('id, estado, monto, moneda, monto_usd, monto_ves, categoria, tasa_cambio, datos_ocr')
-    .eq('empresa_id', empresaId)
-    .eq('es_reembolso', true);
+  const buildKpiQuery = (selectFields: string) => {
+    let query = supabaseServer
+      .from('gastos')
+      .select(selectFields)
+      .eq('empresa_id', empresaId)
+      .eq('es_reembolso', true);
 
-  if (empleadoId && empleadoId !== 'TODOS') {
-    query = query.eq('usuario_id', empleadoId);
-  }
+    if (empleadoId && empleadoId !== 'TODOS') {
+      query = query.eq('usuario_id', empleadoId);
+    }
+    return query;
+  };
 
-  const [dataResult, rates] = await Promise.all([
-    query,
+  let [dataResult, rates] = await Promise.all([
+    buildKpiQuery(
+      'id, estado, estado_resolucion, monto_aprobado_usd, monto, moneda, monto_usd, monto_ves, categoria, tasa_cambio, datos_ocr'
+    ),
     getExchangeRates(),
   ]);
 
-  const { data, error } = dataResult;
+  if (dataResult.error && isMissingResolutionColumnsError(dataResult.error)) {
+    dataResult = await buildKpiQuery(
+      'id, estado, monto, moneda, monto_usd, monto_ves, categoria, tasa_cambio, datos_ocr'
+    );
+  }
+
+  type RawKpiRow = {
+    id: string;
+    estado: string;
+    estado_resolucion?: string | null;
+    monto_aprobado_usd?: number | null;
+    monto: number | null;
+    moneda: string | null;
+    monto_usd: number | null;
+    monto_ves: number | null;
+    categoria: string | null;
+    tasa_cambio: number | null;
+    datos_ocr: Record<string, unknown> | null;
+  };
+
+  const data = (dataResult.data as unknown as RawKpiRow[] | null) ?? null;
+  const error = dataResult.error;
   const bcvRate = Number(rates['VES'] || 0);
 
   if (error) {
@@ -551,11 +531,23 @@ export async function obtenerKpisReembolsos(
       case 'PROCESADO':
       case 'APROBADO':
         procesadosCount++;
-        procesadosMontoUsd += usd;
+        procesadosMontoUsd += resolveEffectiveApprovedUsd({
+          estado: item.estado,
+          estado_resolucion: item.estado_resolucion ?? null,
+          monto_usd: usd,
+          monto_aprobado_usd:
+            item.monto_aprobado_usd != null ? Number(item.monto_aprobado_usd) : null,
+        });
         break;
       case 'TRANSFERIDO':
         transferidosCount++;
-        transferidosMontoUsd += usd;
+        transferidosMontoUsd += resolveEffectiveApprovedUsd({
+          estado: item.estado,
+          estado_resolucion: item.estado_resolucion ?? null,
+          monto_usd: usd,
+          monto_aprobado_usd:
+            item.monto_aprobado_usd != null ? Number(item.monto_aprobado_usd) : null,
+        });
         break;
       case 'RECHAZADO':
         rechazadosCount++;

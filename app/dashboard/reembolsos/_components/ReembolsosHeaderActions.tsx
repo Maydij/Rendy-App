@@ -9,7 +9,10 @@
 import React, { useTransition } from 'react';
 import { useRouter, usePathname, useSearchParams } from 'next/navigation';
 import { Download, SendHorizontal } from 'lucide-react';
-import type { ReembolsoItem } from '@/lib/services/reembolsos.service';
+import {
+  resolveEffectiveApprovedUsd,
+  type ReembolsoItem,
+} from '@/lib/types/reembolsos';
 
 interface ReembolsosHeaderActionsProps {
   data: ReembolsoItem[];
@@ -43,9 +46,11 @@ export function ReembolsosHeaderActions({
       'Monto Original',
       'Moneda',
       'Tasa de Cambio',
-      'Monto USD',
+      'Monto Solicitado USD',
       'Estado',
-      'Motivo Rechazo',
+      'Resolución',
+      'Monto Aprobado USD',
+      'Motivo Resolución / Rechazo',
     ];
 
     const rows = data.map((r) => [
@@ -62,7 +67,9 @@ export function ReembolsosHeaderActions({
       r.tasa_cambio != null ? r.tasa_cambio.toFixed(2) : '',
       r.monto_usd.toFixed(2),
       `"${r.estado}"`,
-      `"${(r.comentario_rechazo || '').replace(/"/g, '""')}"`,
+      `"${r.estado_resolucion || ''}"`,
+      r.estado === 'PENDIENTE' ? '' : resolveEffectiveApprovedUsd(r).toFixed(2),
+      `"${(r.motivo_resolucion || r.comentario_rechazo || '').replace(/"/g, '""')}"`,
     ]);
 
     const csv = [headers.join(','), ...rows.map((row) => row.join(','))].join('\n');

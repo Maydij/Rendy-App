@@ -13,7 +13,7 @@ import type {
   EmpleadoOption,
   EstadoReembolso,
   ReembolsosKpisResponse,
-} from '@/lib/services/reembolsos.service';
+} from '@/lib/types/reembolsos';
 
 interface ReembolsosFiltersProps {
   empleados: EmpleadoOption[];
